@@ -1,6 +1,6 @@
 # ai-usage-tracker
 
-Single-binary Rust monitor for remaining **Claude Code**, **Codex**, and **Antigravity** quotas — available as a **native macOS top-right menu bar app**, an interactive **terminal UI (TUI)**, and a **CLI / JSON** tool.
+Single-binary Rust monitor for **Claude Code**, **Codex**, **Antigravity**, and **Grok** quota usage — available as a **native macOS top-right menu bar app**, an interactive **terminal UI (TUI)**, and a **CLI / JSON** tool.
 
 ## How Data Is Collected (Safe / No Credential Scraping)
 
@@ -9,6 +9,7 @@ Single-binary Rust monitor for remaining **Claude Code**, **Codex**, and **Antig
 | **Antigravity** | `agy usage --json` | Official CLI JSON output; tracks both Gemini Models and 3P (Claude/GPT) 5h & weekly pools. |
 | **Codex** | `codex -s read-only -a never app-server` | Official JSON-RPC (`account/read` + `account/rateLimits/read`); reports exact remaining % and reset times without burning tokens. |
 | **Claude Code** | macOS Keychain OAuth (`/api/oauth/usage`) → `statusLine` cache → incremental JSONL index | Reads Claude Code's OAuth token strictly in-memory (never logged or written to disk) with a 3-minute cooldown & automatic 10-minute 429 backoff; falls back cleanly to `statusLine` cache and `~/.claude/projects` JSONL stats. |
+| **Grok** | `grok agent --no-leader stdio` (`_x.ai/billing`) | Official Grok Build ACP JSON-RPC extension method; reports plan tier, quota usage %, reset time, and prepaid credit balance (requires active `grok login`). |
 
 ## Build & Install
 
@@ -35,9 +36,9 @@ Binary output: `target/release/ai-usage` (optionally symlink or copy to `~/.loca
 ./target/release/ai-usage menubar --interval 120 --detailed
 ```
 
-Menu bar display formats (paired with a Retina 3-bar colored meter icon and native green/yellow/red dropdown bars: `<50%` green, `50–79%` yellow, `≥80%` red):
-- **Compact** (default): `CL 19% · CX 28% · AG 26%`
-- **Detailed** (`--detailed` or toggle from menu): `CL 19% · CX 28% · AG 26%/100%` (includes Antigravity 3P pool)
+Menu bar display formats (paired with a high-contrast Retina 4-bar colored meter icon and native green/yellow/red dropdown bars: `<50%` green, `50–79%` yellow, `≥80%` red):
+- **Compact** (default): `CL 19% · CX 28% · AG 26% · GK 9%`
+- **Detailed** (`--detailed` or toggle from menu): `CL 19% · CX 28% · AG 26%/100% · GK 9%` (includes Antigravity 3P pool)
 
 Click the menu bar text to view full 5h/7d/30d bars, reset countdowns, manual **Refresh Now**, refresh interval selector, clipboard copy, and Claude hook installer.
 
@@ -83,4 +84,5 @@ After your next Claude Code turn, exact 5h and 7d remaining percentages and rese
 
 - `ANTIGRAVITY_CLI_PATH` — Override path to `agy`
 - `CODEX_CLI_PATH` — Override path to `codex`
+- `GROK_CLI_PATH` — Override path to `grok`
 - `AI_USAGE_TRACKER_CACHE_DIR` — Override cache directory (defaults to `~/Library/Caches/ai-usage-tracker` on macOS)

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 #[command(
     name = "ai-usage",
     version,
-    about = "Monitor Claude Code, Codex, and Antigravity quota usage in your macOS menu bar or terminal."
+    about = "Monitor Claude Code, Codex, Antigravity, and Grok quota usage in your macOS menu bar or terminal."
 )]
 struct Cli {
     /// Emit machine-readable JSON instead of formatted terminal output (default command).

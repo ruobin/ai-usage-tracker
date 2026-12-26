@@ -94,7 +94,7 @@ mod macos_impl {
 
         let mut builder = TrayIconBuilder::new()
             .with_title(&initial_title)
-            .with_tooltip("AI Usage Tracker — Claude · Codex · Antigravity")
+            .with_tooltip("AI Usage Tracker — Claude · Codex · Antigravity · Grok")
             .with_menu(Box::new(initial_menu));
         if let Some(icon) = initial_icon {
             builder = builder.with_icon(icon).with_icon_as_template(false);
@@ -341,7 +341,7 @@ mod macos_impl {
         let bar_sub = Submenu::new("Menu Bar Display", true);
         let _ = bar_sub.append(&CheckMenuItem::with_id(
             ID_BAR_COMPACT,
-            "Compact (CL · CX · AG)",
+            "Compact (CL · CX · AG · GK)",
             true,
             !detailed,
             None,
@@ -510,8 +510,8 @@ mod macos_impl {
         target.appendAttributedString(&segment);
     }
 
-    /// Render a high-contrast 48x36 (@2x Retina = 24x18 pt) 3-bar colored meter icon for the
-    /// macOS top-right status bar: top = Claude, middle = Codex, bottom = Antigravity.
+    /// Render a high-contrast 48x36 (@2x Retina = 24x18 pt) 4-bar colored meter icon for the
+    /// macOS top-right status bar: Claude, Codex, Antigravity, Grok (top to bottom).
     /// Uses an opaque dark capsule + 100%-opaque vivid bars so colors remain clearly legible
     /// even when macOS dims inactive external displays or scales to 1x monitors.
     fn build_bars_icon(report: Option<&UsageReport>) -> Option<Icon> {
@@ -519,13 +519,14 @@ mod macos_impl {
         const H: u32 = 36;
         let mut rgba = vec![0u8; (W * H * 4) as usize];
 
-        let values: [Option<f64>; 3] = match report {
+        let values: [Option<f64>; 4] = match report {
             Some(r) => [
                 r.providers.first().and_then(|p| p.headline_used_pct()),
                 r.providers.get(1).and_then(|p| p.headline_used_pct()),
                 r.providers.get(2).and_then(|p| p.headline_used_pct()),
+                r.providers.get(3).and_then(|p| p.headline_used_pct()),
             ],
-            None => [None, None, None],
+            None => [None, None, None, None],
         };
 
         // Opaque dark rounded capsule + crisp light rim so bars pop on any wallpaper or dimmed screen.
@@ -534,8 +535,8 @@ mod macos_impl {
 
         let bar_x0: u32 = 5;
         let bar_w: u32 = 38;
-        let bar_h: u32 = 8;
-        let y_positions: [u32; 3] = [4, 14, 24];
+        let bar_h: u32 = 6;
+        let y_positions: [u32; 4] = [3, 11, 19, 27];
         let track_rgba: [u8; 4] = [74, 74, 82, 255];
 
         for (slot, &y0) in y_positions.iter().enumerate() {

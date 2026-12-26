@@ -1,6 +1,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod grok;
 
 use crate::cache;
 use crate::model::{format_age, ProviderSnapshot, ProviderStatus, UsageReport};
@@ -11,7 +12,7 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Collect snapshots from Claude Code, Codex, and Antigravity in parallel.
+/// Collect snapshots from Claude Code, Codex, Antigravity, and Grok in parallel.
 /// If `force_live` is true (e.g., manual Refresh Now or `--force`), bypasses OAuth cooldown caches.
 pub fn collect_all(force_live: bool) -> UsageReport {
     let previous = cache::read_json::<UsageReport>(&cache::last_report_cache_path())
@@ -21,6 +22,7 @@ pub fn collect_all(force_live: bool) -> UsageReport {
     let claude_handle = thread::spawn(move || claude::collect(force_live));
     let codex_handle = thread::spawn(codex::collect);
     let agy_handle = thread::spawn(antigravity::collect);
+    let grok_handle = thread::spawn(grok::collect);
 
     let mut snapshots = vec![
         claude_handle.join().unwrap_or_else(|_| {
@@ -41,6 +43,13 @@ pub fn collect_all(force_live: bool) -> UsageReport {
             ProviderSnapshot::error(
                 crate::model::ProviderId::Antigravity,
                 "agy",
+                "collector thread panicked",
+            )
+        }),
+        grok_handle.join().unwrap_or_else(|_| {
+            ProviderSnapshot::error(
+                crate::model::ProviderId::Grok,
+                "grok",
                 "collector thread panicked",
             )
         }),
@@ -106,6 +115,7 @@ pub fn find_binary(name: &str, env_override: &str) -> Option<PathBuf> {
     ];
     if let Some(home) = dirs::home_dir() {
         fallbacks.insert(0, home.join(".local/bin").join(name));
+        fallbacks.push(home.join(".grok/bin").join(name));
         fallbacks.push(home.join(".cargo/bin").join(name));
     }
 
@@ -163,6 +173,7 @@ pub fn enriched_path_env() -> Option<String> {
     let mut parts: Vec<PathBuf> = Vec::new();
     if let Some(home) = dirs::home_dir() {
         parts.push(home.join(".local/bin"));
+        parts.push(home.join(".grok/bin"));
     }
     parts.push(PathBuf::from("/opt/homebrew/bin"));
     parts.push(PathBuf::from("/usr/local/bin"));

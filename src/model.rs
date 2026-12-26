@@ -8,6 +8,7 @@ pub enum ProviderId {
     Claude,
     Codex,
     Antigravity,
+    Grok,
 }
 
 impl ProviderId {
@@ -16,6 +17,7 @@ impl ProviderId {
             ProviderId::Claude => "Claude Code",
             ProviderId::Codex => "Codex",
             ProviderId::Antigravity => "Antigravity",
+            ProviderId::Grok => "Grok",
         }
     }
 
@@ -24,6 +26,7 @@ impl ProviderId {
             ProviderId::Claude => "CL",
             ProviderId::Codex => "CX",
             ProviderId::Antigravity => "AG",
+            ProviderId::Grok => "GK",
         }
     }
 }
@@ -221,7 +224,17 @@ impl ProviderSnapshot {
         }
 
         match self.status {
-            ProviderStatus::Unavailable => format!("{code} n/a"),
+            ProviderStatus::Unavailable => {
+                if self
+                    .note
+                    .as_deref()
+                    .is_some_and(|n| n.to_ascii_lowercase().contains("login"))
+                {
+                    format!("{code} auth")
+                } else {
+                    format!("{code} n/a")
+                }
+            }
             ProviderStatus::Error => format!("{code} err"),
             _ => format!("{code} --"),
         }
