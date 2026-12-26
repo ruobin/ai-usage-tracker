@@ -422,10 +422,10 @@ mod macos_impl {
 
             let label_color = NSColor::labelColor();
             let secondary_color = NSColor::secondaryLabelColor();
-            let track_color = NSColor::tertiaryLabelColor();
-            let green = NSColor::systemGreenColor();
-            let yellow = NSColor::systemYellowColor();
-            let red = NSColor::systemRedColor();
+            let track_color = NSColor::systemGrayColor();
+            let green = NSColor::colorWithSRGBRed_green_blue_alpha(0.12, 0.82, 0.38, 1.0);
+            let yellow = NSColor::colorWithSRGBRed_green_blue_alpha(0.95, 0.72, 0.0, 1.0);
+            let red = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.27, 0.23, 1.0);
 
             for (index, style) in styles {
                 let Some(item) = ns_menu.itemAtIndex(*index) else {
@@ -510,10 +510,12 @@ mod macos_impl {
         target.appendAttributedString(&segment);
     }
 
-    /// Render a crisp 44x36 (@2x Retina = 22x18 pt) 3-bar colored meter icon for the macOS top-right
-    /// status bar: top bar = Claude, middle = Codex, bottom = Antigravity.
+    /// Render a high-contrast 48x36 (@2x Retina = 24x18 pt) 3-bar colored meter icon for the
+    /// macOS top-right status bar: top = Claude, middle = Codex, bottom = Antigravity.
+    /// Uses an opaque dark capsule + 100%-opaque vivid bars so colors remain clearly legible
+    /// even when macOS dims inactive external displays or scales to 1x monitors.
     fn build_bars_icon(report: Option<&UsageReport>) -> Option<Icon> {
-        const W: u32 = 44;
+        const W: u32 = 48;
         const H: u32 = 36;
         let mut rgba = vec![0u8; (W * H * 4) as usize];
 
@@ -526,51 +528,70 @@ mod macos_impl {
             None => [None, None, None],
         };
 
-        let bar_x0: u32 = 2;
-        let bar_w: u32 = 40;
-        let bar_h: u32 = 6;
-        let y_positions: [u32; 3] = [5, 15, 25];
-        let track_rgba: [u8; 4] = [142, 142, 147, 115];
+        // Opaque dark rounded capsule + crisp light rim so bars pop on any wallpaper or dimmed screen.
+        draw_rounded_rect(&mut rgba, W, 0, 0, W, H, 5, [190, 190, 200, 190]);
+        draw_rounded_rect(&mut rgba, W, 2, 2, W - 4, H - 4, 4, [24, 24, 28, 250]);
+
+        let bar_x0: u32 = 5;
+        let bar_w: u32 = 38;
+        let bar_h: u32 = 8;
+        let y_positions: [u32; 3] = [4, 14, 24];
+        let track_rgba: [u8; 4] = [74, 74, 82, 255];
 
         for (slot, &y0) in y_positions.iter().enumerate() {
-            // Draw translucent background track with 1px rounded corners.
-            draw_rounded_bar(&mut rgba, W, bar_x0, y0, bar_w, bar_h, track_rgba);
+            draw_rounded_rect(&mut rgba, W, bar_x0, y0, bar_w, bar_h, 2, track_rgba);
 
             if let Some(used_pct) = values[slot] {
                 let clamped = used_pct.clamp(0.0, 100.0);
                 let fill_color: [u8; 4] = match UsageSeverity::from_used_pct(clamped) {
-                    UsageSeverity::Low => [48, 209, 88, 255],    // macOS system green
-                    UsageSeverity::Medium => [255, 214, 10, 255], // macOS system yellow
-                    UsageSeverity::High => [255, 69, 58, 255],   // macOS system red
+                    UsageSeverity::Low => [0, 235, 115, 255],     // high-contrast vivid green
+                    UsageSeverity::Medium => [255, 214, 0, 255],  // high-contrast vivid yellow
+                    UsageSeverity::High => [255, 59, 48, 255],    // high-contrast vivid red
                 };
-                // Always show at least a 4px green pill even at 0% so healthy state is visible.
+                // Minimum 8px (4pt) pill ensures the color is unmistakable even at low usage %.
                 let fill_w = ((clamped / 100.0) * bar_w as f64).round() as u32;
-                let fill_w = fill_w.clamp(4, bar_w);
-                draw_rounded_bar(&mut rgba, W, bar_x0, y0, fill_w, bar_h, fill_color);
+                let fill_w = fill_w.clamp(8, bar_w);
+                draw_rounded_rect(&mut rgba, W, bar_x0, y0, fill_w, bar_h, 2, fill_color);
             }
         }
 
         Icon::from_rgba(rgba, W, H).ok()
     }
 
-    fn draw_rounded_bar(
+    fn draw_rounded_rect(
         buf: &mut [u8],
         stride_w: u32,
         x0: u32,
         y0: u32,
         w: u32,
         h: u32,
+        radius: u32,
         color: [u8; 4],
     ) {
         if w == 0 || h == 0 {
             return;
         }
+        let r = radius.min(w / 2).min(h / 2) as i32;
         for dy in 0..h {
             for dx in 0..w {
-                // Trim 1px outer corners for a smooth macOS pill look.
-                let is_corner = (dx == 0 || dx + 1 == w) && (dy == 0 || dy + 1 == h);
-                if is_corner && w >= 4 && h >= 4 {
-                    continue;
+                if r > 0 {
+                    let cx = if (dx as i32) < r {
+                        r - dx as i32 - 1
+                    } else if (dx as i32) >= w as i32 - r {
+                        dx as i32 - (w as i32 - r)
+                    } else {
+                        0
+                    };
+                    let cy = if (dy as i32) < r {
+                        r - dy as i32 - 1
+                    } else if (dy as i32) >= h as i32 - r {
+                        dy as i32 - (h as i32 - r)
+                    } else {
+                        0
+                    };
+                    if cx > 0 && cy > 0 && (cx * cx + cy * cy) > (r * r) {
+                        continue;
+                    }
                 }
                 let px = x0 + dx;
                 let py = y0 + dy;
