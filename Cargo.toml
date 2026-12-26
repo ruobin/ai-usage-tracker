@@ -22,7 +22,6 @@ ureq = "3.0"
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = "0.16"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSAttributedString", "NSColor", "NSFont", "NSFontDescriptor", "NSMenu", "NSMenuItem"] }
+objc2-app-kit = { version = "0.3", features = ["NSAttributedString", "NSButton", "NSColor", "NSControl", "NSFont", "NSFontDescriptor", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView"] }
 objc2-foundation = { version = "0.3", features = ["NSAttributedString", "NSDictionary", "NSObject", "NSRange", "NSString"] }
 tao = "0.33"
-tray-icon = "0.20"

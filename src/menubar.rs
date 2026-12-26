@@ -7,19 +7,20 @@ mod macos_impl {
     };
     use crate::providers;
     use crate::setup;
-    use anyhow::{Context, Result};
+    use anyhow::{anyhow, Result};
     use chrono::{DateTime, Local, Utc};
     use muda::{CheckMenuItem, ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::AnyThread;
     use objc2_app_kit::{
-        NSColor, NSFont, NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName,
-        NSFontAttributeName, NSMenu,
+        NSColor, NSFont, NSFontAttributeName, NSFontWeightBold, NSFontWeightRegular,
+        NSFontWeightSemibold, NSForegroundColorAttributeName, NSMenu, NSStatusBar, NSStatusItem,
+        NSVariableStatusItemLength,
     };
     use objc2_foundation::{
-        NSAttributedString, NSAttributedStringKey, NSDictionary, NSMutableAttributedString,
-        NSString,
+        MainThreadMarker, NSAttributedString, NSAttributedStringKey, NSDictionary,
+        NSMutableAttributedString, NSString,
     };
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -29,7 +30,6 @@ mod macos_impl {
     use tao::event::Event;
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
-    use tray_icon::{Icon, TrayIconBuilder};
 
     const ID_REFRESH: &str = "action.refresh";
     const ID_COPY: &str = "action.copy";
@@ -72,6 +72,9 @@ mod macos_impl {
         // Accessory policy keeps the app in the top-right menu bar with no Dock icon.
         event_loop.set_activation_policy(ActivationPolicy::Accessory);
 
+        let mtm = MainThreadMarker::new()
+            .ok_or_else(|| anyhow!("menubar must be started on the main thread"))?;
+
         let proxy = event_loop.create_proxy();
         let menu_proxy = event_loop.create_proxy();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
@@ -85,23 +88,26 @@ mod macos_impl {
                 .ok()
                 .flatten();
 
-        let initial_title = current_report
-            .as_ref()
-            .map(|r| r.menubar_title(detailed))
-            .unwrap_or_else(|| "AI …".to_string());
-        let initial_icon = build_bars_icon(current_report.as_ref());
-        let initial_menu = build_menu(current_report.as_ref(), interval_secs, detailed, true);
-
-        let mut builder = TrayIconBuilder::new()
-            .with_title(&initial_title)
-            .with_tooltip("AI Usage Tracker — Claude · Codex · Antigravity · Grok")
-            .with_menu(Box::new(initial_menu));
-        if let Some(icon) = initial_icon {
-            builder = builder.with_icon(icon).with_icon_as_template(false);
+        // Create native NSStatusItem directly (no overlay subview) so multi-monitor rendering
+        // uses crisp vector CoreText + explicit bright NSAttributedString colors on every screen.
+        let status_item: Retained<NSStatusItem> =
+            NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        let mut active_menu = Some(build_menu(
+            current_report.as_ref(),
+            interval_secs,
+            detailed,
+            true,
+        ));
+        if let Some(ref m) = active_menu {
+            attach_menu(&status_item, m, mtm);
         }
-        let tray = builder
-            .build()
-            .context("failed to create macOS status bar item")?;
+        update_status_bar_button(
+            &status_item,
+            current_report.as_ref(),
+            detailed,
+            Some("AI Usage Tracker — Claude · Codex · Antigravity · Grok"),
+            mtm,
+        );
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
         thread::spawn(move || {
@@ -137,15 +143,17 @@ mod macos_impl {
                 match user_event {
                     UserEvent::ReportReady(report) => {
                         refreshing = false;
-                        let title = report.menubar_title(detailed);
                         let tooltip = report.plain_summary();
                         let menu = build_menu(Some(&report), interval_secs, detailed, false);
-                        if let Some(icon) = build_bars_icon(Some(&report)) {
-                            let _ = tray.set_icon(Some(icon));
-                        }
-                        tray.set_title(Some(&title));
-                        let _ = tray.set_tooltip(Some(&tooltip));
-                        tray.set_menu(Some(Box::new(menu)));
+                        attach_menu(&status_item, &menu, mtm);
+                        active_menu.replace(menu);
+                        update_status_bar_button(
+                            &status_item,
+                            Some(&report),
+                            detailed,
+                            Some(&tooltip),
+                            mtm,
+                        );
                         current_report = Some(report);
                     }
                     UserEvent::MenuClicked(id) => match id.as_str() {
@@ -153,7 +161,8 @@ mod macos_impl {
                             refreshing = true;
                             let menu =
                                 build_menu(current_report.as_ref(), interval_secs, detailed, true);
-                            tray.set_menu(Some(Box::new(menu)));
+                            attach_menu(&status_item, &menu, mtm);
+                            active_menu.replace(menu);
                             let _ = cmd_tx.send(WorkerCmd::RefreshNow);
                         }
                         ID_COPY => {
@@ -167,29 +176,39 @@ mod macos_impl {
                         }
                         ID_BAR_COMPACT => {
                             detailed = false;
-                            if let Some(ref r) = current_report {
-                                tray.set_title(Some(&r.menubar_title(detailed)));
-                            }
+                            update_status_bar_button(
+                                &status_item,
+                                current_report.as_ref(),
+                                detailed,
+                                None,
+                                mtm,
+                            );
                             let menu = build_menu(
                                 current_report.as_ref(),
                                 interval_secs,
                                 detailed,
                                 refreshing,
                             );
-                            tray.set_menu(Some(Box::new(menu)));
+                            attach_menu(&status_item, &menu, mtm);
+                            active_menu.replace(menu);
                         }
                         ID_BAR_DETAILED => {
                             detailed = true;
-                            if let Some(ref r) = current_report {
-                                tray.set_title(Some(&r.menubar_title(detailed)));
-                            }
+                            update_status_bar_button(
+                                &status_item,
+                                current_report.as_ref(),
+                                detailed,
+                                None,
+                                mtm,
+                            );
                             let menu = build_menu(
                                 current_report.as_ref(),
                                 interval_secs,
                                 detailed,
                                 refreshing,
                             );
-                            tray.set_menu(Some(Box::new(menu)));
+                            attach_menu(&status_item, &menu, mtm);
+                            active_menu.replace(menu);
                         }
                         ID_INT_60 | ID_INT_120 | ID_INT_300 | ID_INT_600 => {
                             interval_secs = match id.as_str() {
@@ -206,9 +225,12 @@ mod macos_impl {
                                 detailed,
                                 refreshing,
                             );
-                            tray.set_menu(Some(Box::new(menu)));
+                            attach_menu(&status_item, &menu, mtm);
+                            active_menu.replace(menu);
                         }
                         ID_QUIT => {
+                            NSStatusBar::systemStatusBar().removeStatusItem(&status_item);
+                            let _ = active_menu.take();
                             *control_flow = ControlFlow::Exit;
                         }
                         _ => {
@@ -222,6 +244,164 @@ mod macos_impl {
                 }
             }
         });
+    }
+
+    fn attach_menu(status_item: &NSStatusItem, menu: &Menu, _mtm: MainThreadMarker) {
+        let ns_menu_ptr = menu.ns_menu() as *const NSMenu;
+        if !ns_menu_ptr.is_null() {
+            unsafe {
+                status_item.setMenu(Some(&*ns_menu_ptr));
+            }
+        }
+    }
+
+    /// Render crisp bold inline colored bars + percentages directly into `NSStatusBarButton`
+    /// using `NSAttributedString` so colors stay vivid and sharp on both Retina and external screens.
+    fn update_status_bar_button(
+        status_item: &NSStatusItem,
+        report: Option<&UsageReport>,
+        detailed: bool,
+        tooltip: Option<&str>,
+        mtm: MainThreadMarker,
+    ) {
+        let Some(button) = status_item.button(mtm) else {
+            return;
+        };
+        button.setAppearsDisabled(false);
+
+        let attr = build_status_bar_attributed_title(report, detailed);
+        button.setAttributedTitle(&attr);
+
+        if let Some(tip) = tooltip {
+            let ns_tip = NSString::from_str(tip);
+            button.setToolTip(Some(&ns_tip));
+        }
+    }
+
+    fn build_status_bar_attributed_title(
+        report: Option<&UsageReport>,
+        detailed: bool,
+    ) -> Retained<NSMutableAttributedString> {
+        let attr = NSMutableAttributedString::new();
+        let (code_font, value_font) = unsafe {
+            (
+                NSFont::monospacedDigitSystemFontOfSize_weight(12.5, NSFontWeightSemibold),
+                NSFont::monospacedDigitSystemFontOfSize_weight(12.5, NSFontWeightBold),
+            )
+        };
+        let label_color = NSColor::labelColor();
+        let muted_color = NSColor::secondaryLabelColor();
+        let green = severity_ns_color(UsageSeverity::Low);
+        let yellow = severity_ns_color(UsageSeverity::Medium);
+        let red = severity_ns_color(UsageSeverity::High);
+
+        let Some(report) = report else {
+            unsafe {
+                append_styled(&attr, "AI …", &value_font, &label_color);
+            }
+            return attr;
+        };
+
+        for (i, snap) in report.providers.iter().enumerate() {
+            if i > 0 {
+                unsafe {
+                    append_styled(&attr, "  ", &code_font, &muted_color);
+                }
+            }
+            let code = snap.provider.short_code();
+            unsafe {
+                append_styled(&attr, &format!("{code} "), &code_font, &label_color);
+            }
+
+            if let Some(pct) = snap.headline_used_pct() {
+                let sev = UsageSeverity::from_used_pct(pct);
+                let color = match sev {
+                    UsageSeverity::Low => &green,
+                    UsageSeverity::Medium => &yellow,
+                    UsageSeverity::High => &red,
+                };
+                let bar = vertical_bar_glyph(pct);
+                let rounded = pct.round() as i64;
+                unsafe {
+                    append_styled(&attr, &format!("{bar}{rounded}%"), &value_font, color);
+                }
+
+                if detailed {
+                    if let Some(sec) = snap.secondary_group_used_pct() {
+                        let sec_color = match UsageSeverity::from_used_pct(sec) {
+                            UsageSeverity::Low => &green,
+                            UsageSeverity::Medium => &yellow,
+                            UsageSeverity::High => &red,
+                        };
+                        let sec_bar = vertical_bar_glyph(sec);
+                        let sec_r = sec.round() as i64;
+                        unsafe {
+                            append_styled(&attr, "/", &code_font, &muted_color);
+                            append_styled(
+                                &attr,
+                                &format!("{sec_bar}{sec_r}%"),
+                                &value_font,
+                                sec_color,
+                            );
+                        }
+                    }
+                }
+            } else if let Some(stats) = &snap.local_stats {
+                let txt = if stats.window_5h_tokens > 0 {
+                    format!("~{}", format_compact_tokens(stats.window_5h_tokens))
+                } else {
+                    "idle".to_string()
+                };
+                unsafe {
+                    append_styled(&attr, &txt, &code_font, &muted_color);
+                }
+            } else {
+                match snap.status {
+                    ProviderStatus::Error => unsafe {
+                        append_styled(&attr, "err", &value_font, &red);
+                    },
+                    ProviderStatus::Unavailable
+                        if snap
+                            .note
+                            .as_deref()
+                            .is_some_and(|n| n.to_ascii_lowercase().contains("login")) =>
+                    unsafe {
+                        append_styled(&attr, "auth", &code_font, &yellow);
+                    },
+                    _ => unsafe {
+                        append_styled(&attr, "n/a", &code_font, &muted_color);
+                    },
+                }
+            }
+        }
+
+        attr
+    }
+
+    fn vertical_bar_glyph(used_pct: f64) -> &'static str {
+        let clamped = used_pct.clamp(0.0, 100.0);
+        match clamped as u32 {
+            0..=12 => "▁",
+            13..=25 => "▂",
+            26..=37 => "▃",
+            38..=50 => "▄",
+            51..=62 => "▅",
+            63..=75 => "▆",
+            76..=87 => "▇",
+            _ => "█",
+        }
+    }
+
+    fn severity_ns_color(sev: UsageSeverity) -> Retained<NSColor> {
+        match sev {
+            UsageSeverity::Low => NSColor::colorWithSRGBRed_green_blue_alpha(0.10, 0.90, 0.42, 1.0),
+            UsageSeverity::Medium => {
+                NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.80, 0.0, 1.0)
+            }
+            UsageSeverity::High => {
+                NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.25, 0.22, 1.0)
+            }
+        }
     }
 
     fn build_menu(
@@ -423,9 +603,9 @@ mod macos_impl {
             let label_color = NSColor::labelColor();
             let secondary_color = NSColor::secondaryLabelColor();
             let track_color = NSColor::systemGrayColor();
-            let green = NSColor::colorWithSRGBRed_green_blue_alpha(0.12, 0.82, 0.38, 1.0);
-            let yellow = NSColor::colorWithSRGBRed_green_blue_alpha(0.95, 0.72, 0.0, 1.0);
-            let red = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.27, 0.23, 1.0);
+            let green = severity_ns_color(UsageSeverity::Low);
+            let yellow = severity_ns_color(UsageSeverity::Medium);
+            let red = severity_ns_color(UsageSeverity::High);
 
             for (index, style) in styles {
                 let Some(item) = ns_menu.itemAtIndex(*index) else {
@@ -508,100 +688,6 @@ mod macos_impl {
             )
         };
         target.appendAttributedString(&segment);
-    }
-
-    /// Render a high-contrast 48x36 (@2x Retina = 24x18 pt) 4-bar colored meter icon for the
-    /// macOS top-right status bar: Claude, Codex, Antigravity, Grok (top to bottom).
-    /// Uses an opaque dark capsule + 100%-opaque vivid bars so colors remain clearly legible
-    /// even when macOS dims inactive external displays or scales to 1x monitors.
-    fn build_bars_icon(report: Option<&UsageReport>) -> Option<Icon> {
-        const W: u32 = 48;
-        const H: u32 = 36;
-        let mut rgba = vec![0u8; (W * H * 4) as usize];
-
-        let values: [Option<f64>; 4] = match report {
-            Some(r) => [
-                r.providers.first().and_then(|p| p.headline_used_pct()),
-                r.providers.get(1).and_then(|p| p.headline_used_pct()),
-                r.providers.get(2).and_then(|p| p.headline_used_pct()),
-                r.providers.get(3).and_then(|p| p.headline_used_pct()),
-            ],
-            None => [None, None, None, None],
-        };
-
-        // Opaque dark rounded capsule + crisp light rim so bars pop on any wallpaper or dimmed screen.
-        draw_rounded_rect(&mut rgba, W, 0, 0, W, H, 5, [190, 190, 200, 190]);
-        draw_rounded_rect(&mut rgba, W, 2, 2, W - 4, H - 4, 4, [24, 24, 28, 250]);
-
-        let bar_x0: u32 = 5;
-        let bar_w: u32 = 38;
-        let bar_h: u32 = 6;
-        let y_positions: [u32; 4] = [3, 11, 19, 27];
-        let track_rgba: [u8; 4] = [74, 74, 82, 255];
-
-        for (slot, &y0) in y_positions.iter().enumerate() {
-            draw_rounded_rect(&mut rgba, W, bar_x0, y0, bar_w, bar_h, 2, track_rgba);
-
-            if let Some(used_pct) = values[slot] {
-                let clamped = used_pct.clamp(0.0, 100.0);
-                let fill_color: [u8; 4] = match UsageSeverity::from_used_pct(clamped) {
-                    UsageSeverity::Low => [0, 235, 115, 255],     // high-contrast vivid green
-                    UsageSeverity::Medium => [255, 214, 0, 255],  // high-contrast vivid yellow
-                    UsageSeverity::High => [255, 59, 48, 255],    // high-contrast vivid red
-                };
-                // Minimum 8px (4pt) pill ensures the color is unmistakable even at low usage %.
-                let fill_w = ((clamped / 100.0) * bar_w as f64).round() as u32;
-                let fill_w = fill_w.clamp(8, bar_w);
-                draw_rounded_rect(&mut rgba, W, bar_x0, y0, fill_w, bar_h, 2, fill_color);
-            }
-        }
-
-        Icon::from_rgba(rgba, W, H).ok()
-    }
-
-    fn draw_rounded_rect(
-        buf: &mut [u8],
-        stride_w: u32,
-        x0: u32,
-        y0: u32,
-        w: u32,
-        h: u32,
-        radius: u32,
-        color: [u8; 4],
-    ) {
-        if w == 0 || h == 0 {
-            return;
-        }
-        let r = radius.min(w / 2).min(h / 2) as i32;
-        for dy in 0..h {
-            for dx in 0..w {
-                if r > 0 {
-                    let cx = if (dx as i32) < r {
-                        r - dx as i32 - 1
-                    } else if (dx as i32) >= w as i32 - r {
-                        dx as i32 - (w as i32 - r)
-                    } else {
-                        0
-                    };
-                    let cy = if (dy as i32) < r {
-                        r - dy as i32 - 1
-                    } else if (dy as i32) >= h as i32 - r {
-                        dy as i32 - (h as i32 - r)
-                    } else {
-                        0
-                    };
-                    if cx > 0 && cy > 0 && (cx * cx + cy * cy) > (r * r) {
-                        continue;
-                    }
-                }
-                let px = x0 + dx;
-                let py = y0 + dy;
-                let offset = ((py * stride_w + px) * 4) as usize;
-                if offset + 3 < buf.len() {
-                    buf[offset..offset + 4].copy_from_slice(&color);
-                }
-            }
-        }
     }
 
     fn copy_to_clipboard(text: &str) {
