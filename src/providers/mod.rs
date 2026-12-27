@@ -84,13 +84,14 @@ fn carry_over_previous(snap: &mut ProviderSnapshot, prev: &ProviderSnapshot, now
         return;
     }
     let err_msg = snap.error.as_deref().unwrap_or("refresh failed");
+    // Display order depends on the plan, so keep it even when there are no buckets to restore.
+    snap.plan = snap.plan.take().or_else(|| prev.plan.clone());
 
     if !prev.buckets.is_empty() {
         let observed_at = prev.observed_at.unwrap_or(prev.fetched_at);
         let age = format_age(observed_at, now);
         snap.note = Some(format!("cached {age} · last error: {err_msg}"));
         snap.status = ProviderStatus::Fallback;
-        snap.plan = prev.plan.clone();
         snap.buckets = prev.buckets.clone();
         snap.observed_at = Some(observed_at);
         snap.error = None;
@@ -230,6 +231,16 @@ mod tests {
         carry_over_previous(&mut snap, &prev, Utc::now());
         assert!(!snap.is_visible());
         assert_eq!(snap.error.as_deref(), Some("timed out"));
+    }
+
+    #[test]
+    fn transient_error_keeps_plan_without_buckets() {
+        let mut prev = ProviderSnapshot::unavailable(ProviderId::Codex, "codex", "no limits");
+        prev.plan = Some("ChatGPT Free".into());
+        let mut snap = ProviderSnapshot::error(ProviderId::Codex, "codex", "timed out");
+        carry_over_previous(&mut snap, &prev, Utc::now());
+        assert_eq!(snap.status, ProviderStatus::Error);
+        assert!(snap.is_free_plan());
     }
 
     #[test]

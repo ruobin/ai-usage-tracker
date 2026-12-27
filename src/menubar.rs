@@ -2,26 +2,28 @@
 mod macos_impl {
     use crate::cache;
     use crate::model::{
-        bar_parts, format_compact_tokens, format_reset_countdown, render_bar, ProviderStatus,
+        bar_parts, format_compact_tokens, format_reset_countdown, render_bar, ProviderId, ProviderStatus,
         QuotaBucket, UsageReport, UsageSeverity,
     };
     use crate::providers;
     use crate::setup;
     use anyhow::{anyhow, Result};
     use chrono::{DateTime, Local, Utc};
+    use block2::RcBlock;
     use muda::accelerator::{Accelerator, Code, Modifiers};
     use muda::{CheckMenuItem, ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
     use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
+    use objc2::runtime::{AnyObject, Bool};
     use objc2::AnyThread;
     use objc2_app_kit::{
         NSColor, NSFont, NSFontAttributeName, NSFontWeightBold, NSFontWeightRegular,
-        NSFontWeightSemibold, NSForegroundColorAttributeName, NSMenu, NSStatusBar, NSStatusItem,
-        NSVariableStatusItemLength,
+        NSFontWeightSemibold, NSForegroundColorAttributeName, NSAccessibility, NSAttributedStringAttachmentConveniences,
+        NSCompositingOperation, NSImage, NSMenu, NSRectFillUsingOperation, NSStatusBar,
+        NSStatusItem, NSTextAttachment, NSVariableStatusItemLength,
     };
     use objc2_foundation::{
-        MainThreadMarker, NSAttributedString, NSAttributedStringKey, NSDictionary,
-        NSMutableAttributedString, NSString,
+        MainThreadMarker, NSAttributedString, NSAttributedStringKey, NSData, NSDictionary,
+        NSMutableAttributedString, NSPoint, NSRect, NSSize, NSString,
     };
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -277,6 +279,17 @@ mod macos_impl {
         let attr = build_status_bar_attributed_title(report, detailed);
         button.setAttributedTitle(&attr);
 
+        // The logos carry no text, so give VoiceOver the provider names explicitly.
+        let spoken = report.map_or_else(
+            || "AI usage, loading".to_string(),
+            |r| r.tooltip(Utc::now()).replace('\n', "; "),
+        );
+        let spoken = NSString::from_str(&spoken);
+        button.setAccessibilityLabel(Some(&spoken));
+        if let Some(cell) = button.cell() {
+            cell.setAccessibilityTitle(Some(&spoken));
+        }
+
         if let Some(tip) = tooltip {
             let ns_tip = NSString::from_str(tip);
             button.setToolTip(Some(&ns_tip));
@@ -310,12 +323,19 @@ mod macos_impl {
         for (i, snap) in report.visible_providers().enumerate() {
             if i > 0 {
                 unsafe {
-                    append_styled(&attr, "  ", &code_font, &muted_color);
+                    append_styled(&attr, "   ", &code_font, &muted_color);
                 }
             }
-            let code = snap.provider.short_code();
+            // Fall back to the short code if the icon can't be decoded.
+            let label = match provider_icon(snap.provider) {
+                Some(icon) => {
+                    append_icon(&attr, &icon);
+                    " ".to_string()
+                }
+                None => format!("{} ", snap.provider.short_code()),
+            };
             unsafe {
-                append_styled(&attr, &format!("{code} "), &code_font, &label_color);
+                append_styled(&attr, &label, &code_font, &label_color);
             }
 
             if let Some(pct) = snap.headline_used_pct() {
@@ -373,6 +393,46 @@ mod macos_impl {
         }
 
         attr
+    }
+
+    const ICON_SIZE: f64 = 13.0;
+    /// Drops the icon below the baseline so it is centered on the digits.
+    const ICON_BASELINE_OFFSET: f64 = -2.0;
+
+    /// Provider logo drawn in the menu bar's text color.
+    fn provider_icon(provider: ProviderId) -> Option<Retained<NSImage>> {
+        let svg: &[u8] = match provider {
+            ProviderId::Claude => include_bytes!("../assets/icons/claude.svg"),
+            ProviderId::Codex => include_bytes!("../assets/icons/codex.svg"),
+            ProviderId::Antigravity => include_bytes!("../assets/icons/antigravity.svg"),
+            ProviderId::Grok => include_bytes!("../assets/icons/grok.svg"),
+        };
+        let logo = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(svg))?;
+        // Text attachments ignore template tinting, so tint at draw time instead: labelColor
+        // then resolves against whichever menu bar (light or dark) is being drawn.
+        let draw = RcBlock::new(move |rect: NSRect| -> Bool {
+            logo.drawInRect(rect);
+            NSColor::labelColor().set();
+            NSRectFillUsingOperation(rect, NSCompositingOperation::SourceAtop);
+            Bool::YES
+        });
+        Some(NSImage::imageWithSize_flipped_drawingHandler(
+            NSSize::new(ICON_SIZE, ICON_SIZE),
+            false,
+            &draw,
+        ))
+    }
+
+    fn append_icon(target: &NSMutableAttributedString, icon: &NSImage) {
+        let attachment = NSTextAttachment::new();
+        attachment.setImage(Some(icon));
+        attachment.setBounds(NSRect::new(
+            NSPoint::new(0.0, ICON_BASELINE_OFFSET),
+            NSSize::new(ICON_SIZE, ICON_SIZE),
+        ));
+        target.appendAttributedString(&NSAttributedString::attributedStringWithAttachment(
+            &attachment,
+        ));
     }
 
     fn vertical_bar_glyph(used_pct: f64) -> &'static str {
@@ -724,6 +784,23 @@ mod macos_impl {
                 let _ = stdin.write_all(text.as_bytes());
             }
             let _ = child.wait();
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn every_provider_icon_decodes() {
+            for provider in [
+                ProviderId::Claude,
+                ProviderId::Codex,
+                ProviderId::Antigravity,
+                ProviderId::Grok,
+            ] {
+                assert!(provider_icon(provider).is_some(), "{provider}");
+            }
         }
     }
 }
