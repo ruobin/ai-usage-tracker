@@ -9,6 +9,7 @@ mod macos_impl {
     use crate::setup;
     use anyhow::{anyhow, Result};
     use chrono::{DateTime, Local, Utc};
+    use muda::accelerator::{Accelerator, Code, Modifiers};
     use muda::{CheckMenuItem, ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
@@ -38,6 +39,7 @@ mod macos_impl {
     const ID_BAR_DETAILED: &str = "bar.detailed";
     const ID_INT_60: &str = "interval.60";
     const ID_INT_120: &str = "interval.120";
+    const ID_INT_180: &str = "interval.180";
     const ID_INT_300: &str = "interval.300";
     const ID_INT_600: &str = "interval.600";
     const ID_QUIT: &str = "action.quit";
@@ -58,6 +60,8 @@ mod macos_impl {
             title: String,
             suffix: Option<String>,
         },
+        /// Small secondary text: timestamps, model groups, local stats, notes.
+        Caption(String),
         BucketRow {
             indent: &'static str,
             label: String,
@@ -105,7 +109,7 @@ mod macos_impl {
             &status_item,
             current_report.as_ref(),
             detailed,
-            Some("AI Usage Tracker — Claude · Codex · Antigravity · Grok"),
+            Some("AI Usage Tracker"),
             mtm,
         );
 
@@ -119,17 +123,17 @@ mod macos_impl {
                 if proxy.send_event(UserEvent::ReportReady(report)).is_err() {
                     break;
                 }
-                match cmd_rx.recv_timeout(poll_every) {
-                    Ok(WorkerCmd::RefreshNow) => {
-                        force_live = true;
-                        continue;
+                loop {
+                    match cmd_rx.recv_timeout(poll_every) {
+                        Ok(WorkerCmd::RefreshNow) => {
+                            force_live = true;
+                            break;
+                        }
+                        // Restart the wait with the new interval; no fetch needed.
+                        Ok(WorkerCmd::SetInterval(d)) => poll_every = d,
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
-                    Ok(WorkerCmd::SetInterval(d)) => {
-                        poll_every = d;
-                        continue;
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
         });
@@ -143,7 +147,7 @@ mod macos_impl {
                 match user_event {
                     UserEvent::ReportReady(report) => {
                         refreshing = false;
-                        let tooltip = report.plain_summary();
+                        let tooltip = report.tooltip(Utc::now());
                         let menu = build_menu(Some(&report), interval_secs, detailed, false);
                         attach_menu(&status_item, &menu, mtm);
                         active_menu.replace(menu);
@@ -210,10 +214,11 @@ mod macos_impl {
                             attach_menu(&status_item, &menu, mtm);
                             active_menu.replace(menu);
                         }
-                        ID_INT_60 | ID_INT_120 | ID_INT_300 | ID_INT_600 => {
+                        ID_INT_60 | ID_INT_120 | ID_INT_180 | ID_INT_300 | ID_INT_600 => {
                             interval_secs = match id.as_str() {
                                 ID_INT_60 => 60,
                                 ID_INT_120 => 120,
+                                ID_INT_180 => 180,
                                 ID_INT_300 => 300,
                                 _ => 600,
                             };
@@ -302,7 +307,7 @@ mod macos_impl {
             return attr;
         };
 
-        for (i, snap) in report.providers.iter().enumerate() {
+        for (i, snap) in report.visible_providers().enumerate() {
             if i > 0 {
                 unsafe {
                     append_styled(&attr, "  ", &code_font, &muted_color);
@@ -360,14 +365,6 @@ mod macos_impl {
                     ProviderStatus::Error => unsafe {
                         append_styled(&attr, "err", &value_font, &red);
                     },
-                    ProviderStatus::Unavailable
-                        if snap
-                            .note
-                            .as_deref()
-                            .is_some_and(|n| n.to_ascii_lowercase().contains("login")) =>
-                    unsafe {
-                        append_styled(&attr, "auth", &code_font, &yellow);
-                    },
                     _ => unsafe {
                         append_styled(&attr, "n/a", &code_font, &muted_color);
                     },
@@ -416,30 +413,32 @@ mod macos_impl {
         let mut styles: Vec<(isize, ItemStyle)> = Vec::new();
 
         let header = match (report, refreshing) {
-            (_, true) => "AI Usage Tracker  (refreshing…)".to_string(),
+            (_, true) => "Refreshing…".to_string(),
             (Some(r), false) => format!(
-                "AI Usage Tracker  (updated {})",
+                "Quota used · updated {}",
                 r.generated_at.with_timezone(&Local).format("%H:%M:%S")
             ),
-            (None, false) => "AI Usage Tracker  (no data yet)".to_string(),
+            (None, false) => "No data yet".to_string(),
         };
-        let _ = menu.append(&MenuItem::new(header, false, None));
+        let _ = menu.append(&MenuItem::new(&header, false, None));
+        styles.push((idx, ItemStyle::Caption(header)));
         idx += 1;
         let _ = menu.append(&PredefinedMenuItem::separator());
         idx += 1;
 
         if let Some(report) = report {
-            for (p_idx, snap) in report.providers.iter().enumerate() {
-                let mut header_title = snap.provider.display_name().to_string();
-                if let Some(plan) = &snap.plan {
-                    header_title.push_str(&format!(" ({plan})"));
-                }
-                let suffix = match snap.status {
+            for (p_idx, snap) in report.visible_providers().enumerate() {
+                let header_title = snap.provider.display_name().to_string();
+                let state = match snap.status {
                     ProviderStatus::Ok => None,
-                    ProviderStatus::Fallback => Some("  [cached]".to_string()),
-                    ProviderStatus::Unavailable => Some("  [unavailable]".to_string()),
-                    ProviderStatus::Error => Some("  [error]".to_string()),
+                    ProviderStatus::Fallback => Some("cached"),
+                    ProviderStatus::Unavailable | ProviderStatus::NotConfigured => {
+                        Some("unavailable")
+                    }
+                    ProviderStatus::Error => Some("error"),
                 };
+                let details: Vec<&str> = snap.plan.as_deref().into_iter().chain(state).collect();
+                let suffix = (!details.is_empty()).then(|| format!("  {}", details.join(" · ")));
                 let plain_header = format!(
                     "{}{}",
                     header_title,
@@ -456,7 +455,9 @@ mod macos_impl {
                 idx += 1;
 
                 if let Some(err) = &snap.error {
-                    let _ = menu.append(&MenuItem::new(format!("  Error: {err}"), false, None));
+                    let row = format!("  Error: {err}");
+                    let _ = menu.append(&MenuItem::new(&row, false, None));
+                    styles.push((idx, ItemStyle::Caption(row)));
                     idx += 1;
                 }
 
@@ -464,7 +465,9 @@ mod macos_impl {
                 for (b_idx, b) in snap.buckets.iter().enumerate() {
                     if b.group.as_deref() != last_group {
                         if let Some(g) = b.group.as_deref() {
-                            let _ = menu.append(&MenuItem::new(format!("  {g}"), false, None));
+                            let row = format!("  {g}");
+                            let _ = menu.append(&MenuItem::new(&row, false, None));
+                            styles.push((idx, ItemStyle::Caption(row)));
                             idx += 1;
                         }
                         last_group = b.group.as_deref();
@@ -489,19 +492,20 @@ mod macos_impl {
                         .map(|m| format!(" · {m}"))
                         .unwrap_or_default();
                     let row = format!(
-                        "  Logs: 5h {} ({}) · 7d {} ({}){}",
-                        stats.window_5h_messages,
+                        "  Local tokens: {} in 5h · {} in 7d{}",
                         format_compact_tokens(stats.window_5h_tokens),
-                        stats.window_7d_messages,
                         format_compact_tokens(stats.window_7d_tokens),
                         model
                     );
-                    let _ = menu.append(&MenuItem::new(row, false, None));
+                    let _ = menu.append(&MenuItem::new(&row, false, None));
+                    styles.push((idx, ItemStyle::Caption(row)));
                     idx += 1;
                 }
 
                 if let Some(note) = &snap.note {
-                    let _ = menu.append(&MenuItem::new(format!("  {note}"), false, None));
+                    let row = format!("  {note}");
+                    let _ = menu.append(&MenuItem::new(&row, false, None));
+                    styles.push((idx, ItemStyle::Caption(row)));
                     idx += 1;
                 }
 
@@ -510,7 +514,12 @@ mod macos_impl {
             }
         }
 
-        let _ = menu.append(&MenuItem::with_id(ID_REFRESH, "Refresh Now", true, None));
+        let _ = menu.append(&MenuItem::with_id(
+            ID_REFRESH,
+            "Refresh Now",
+            true,
+            Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyR)),
+        ));
         let _ = menu.append(&MenuItem::with_id(
             ID_COPY,
             "Copy Plain Summary",
@@ -521,14 +530,14 @@ mod macos_impl {
         let bar_sub = Submenu::new("Menu Bar Display", true);
         let _ = bar_sub.append(&CheckMenuItem::with_id(
             ID_BAR_COMPACT,
-            "Compact (CL · CX · AG · GK)",
+            "Compact",
             true,
             !detailed,
             None,
         ));
         let _ = bar_sub.append(&CheckMenuItem::with_id(
             ID_BAR_DETAILED,
-            "Detailed (incl. AG 3P pool)",
+            "Detailed (with secondary pools)",
             true,
             detailed,
             None,
@@ -539,6 +548,7 @@ mod macos_impl {
         for (id, label, secs) in [
             (ID_INT_60, "Every 1 minute", 60),
             (ID_INT_120, "Every 2 minutes", 120),
+            (ID_INT_180, "Every 3 minutes", 180),
             (ID_INT_300, "Every 5 minutes", 300),
             (ID_INT_600, "Every 10 minutes", 600),
         ] {
@@ -565,18 +575,27 @@ mod macos_impl {
         }
 
         let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&MenuItem::with_id(ID_QUIT, "Quit AI Usage Tracker", true, None));
+        let _ = menu.append(&MenuItem::with_id(
+            ID_QUIT,
+            "Quit AI Usage Tracker",
+            true,
+            Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyQ)),
+        ));
 
         apply_native_menu_styles(&menu, &styles);
         menu
     }
 
     fn format_bucket_row(b: &QuotaBucket, now: DateTime<Utc>) -> (String, ItemStyle) {
-        let indent = if b.group.is_some() { "    " } else { "  " };
-        let reset_text = format_reset_countdown(b.resets_at, now);
+        let indent = "  ";
+        // Unused windows often have no reset time; leave the column blank rather than "unknown".
+        let reset_text = b
+            .resets_at
+            .map(|_| format_reset_countdown(b.resets_at, now))
+            .unwrap_or_default();
         let bar = render_bar(b.used_pct, 12);
         let pct = b.used_pct.round() as i64;
-        let plain = format!("{indent}{:<13} {bar} {:>3}% used  ({reset_text})", b.label, pct);
+        let plain = format!("{indent}{:<13} {bar} {:>3}%  {reset_text}", b.label, pct);
         let style = ItemStyle::BucketRow {
             indent,
             label: b.label.clone(),
@@ -598,7 +617,8 @@ mod macos_impl {
             let ns_menu = &*ns_menu_ptr;
             let mono_regular = NSFont::monospacedSystemFontOfSize_weight(12.5, NSFontWeightRegular);
             let mono_bold = NSFont::monospacedSystemFontOfSize_weight(12.5, NSFontWeightSemibold);
-            let header_font = NSFont::boldSystemFontOfSize(12.5);
+            let header_font = NSFont::boldSystemFontOfSize(13.0);
+            let caption_font = NSFont::systemFontOfSize(11.0);
 
             let label_color = NSColor::labelColor();
             let secondary_color = NSColor::secondaryLabelColor();
@@ -616,8 +636,13 @@ mod macos_impl {
                         let attr = NSMutableAttributedString::new();
                         append_styled(&attr, title, &header_font, &label_color);
                         if let Some(sfx) = suffix {
-                            append_styled(&attr, sfx, &mono_regular, &secondary_color);
+                            append_styled(&attr, sfx, &caption_font, &secondary_color);
                         }
+                        item.setAttributedTitle(Some(&attr));
+                    }
+                    ItemStyle::Caption(text) => {
+                        let attr = NSMutableAttributedString::new();
+                        append_styled(&attr, text, &caption_font, &secondary_color);
                         item.setAttributedTitle(Some(&attr));
                     }
                     ItemStyle::BucketRow {
@@ -650,13 +675,13 @@ mod macos_impl {
                         }
                         append_styled(
                             &attr,
-                            &format!(" {:>3}% used", pct),
+                            &format!(" {:>3}%", pct),
                             &mono_bold,
-                            bar_color,
+                            &label_color,
                         );
                         append_styled(
                             &attr,
-                            &format!("  ({reset_text})"),
+                            &format!("  {reset_text}"),
                             &mono_regular,
                             &secondary_color,
                         );

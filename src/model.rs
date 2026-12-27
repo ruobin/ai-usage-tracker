@@ -73,6 +73,8 @@ pub enum ProviderStatus {
     Ok,
     Fallback,
     Unavailable,
+    /// The provider's CLI is missing or signed out, so there is no account to report on.
+    NotConfigured,
     Error,
 }
 
@@ -177,6 +179,23 @@ impl ProviderSnapshot {
         }
     }
 
+    pub fn not_configured(
+        provider: ProviderId,
+        source: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            status: ProviderStatus::NotConfigured,
+            ..Self::unavailable(provider, source, message)
+        }
+    }
+
+    /// Whether human-facing views should show this provider. Grok is optional, so it stays
+    /// hidden until it is installed and signed in; `--json` still reports it.
+    pub fn is_visible(&self) -> bool {
+        !(self.provider == ProviderId::Grok && self.status == ProviderStatus::NotConfigured)
+    }
+
     /// Highest (most constrained) used percentage among primary-group buckets (falls back to all).
     pub fn headline_used_pct(&self) -> Option<f64> {
         let primary_max = self
@@ -224,17 +243,7 @@ impl ProviderSnapshot {
         }
 
         match self.status {
-            ProviderStatus::Unavailable => {
-                if self
-                    .note
-                    .as_deref()
-                    .is_some_and(|n| n.to_ascii_lowercase().contains("login"))
-                {
-                    format!("{code} auth")
-                } else {
-                    format!("{code} n/a")
-                }
-            }
+            ProviderStatus::Unavailable | ProviderStatus::NotConfigured => format!("{code} n/a"),
             ProviderStatus::Error => format!("{code} err"),
             _ => format!("{code} --"),
         }
@@ -248,10 +257,42 @@ pub struct UsageReport {
 }
 
 impl UsageReport {
+    pub fn visible_providers(&self) -> impl Iterator<Item = &ProviderSnapshot> {
+        self.providers.iter().filter(|p| p.is_visible())
+    }
+
+    /// Short hover text: one line per provider, showing its most constrained window.
+    pub fn tooltip(&self, now: DateTime<Utc>) -> String {
+        self.visible_providers()
+            .map(|p| {
+                let name = p.provider.display_name();
+                let headline = p
+                    .buckets
+                    .iter()
+                    .filter(|b| b.is_primary_group)
+                    .max_by(|a, b| a.used_pct.total_cmp(&b.used_pct));
+                match headline {
+                    Some(b) => {
+                        let reset = b
+                            .resets_at
+                            .map(|_| format!(", {}", format_reset_countdown(b.resets_at, now)))
+                            .unwrap_or_default();
+                        format!("{name}: {:.0}% of {}{reset}", b.used_pct, b.label)
+                    }
+                    None => p.menubar_segment(false).replacen(
+                        p.provider.short_code(),
+                        &format!("{name}:"),
+                        1,
+                    ),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub fn menubar_title(&self, detailed: bool) -> String {
         let parts: Vec<String> = self
-            .providers
-            .iter()
+            .visible_providers()
             .map(|p| p.menubar_segment(detailed))
             .collect();
         if parts.is_empty() {
@@ -268,7 +309,7 @@ impl UsageReport {
             "AI Usage Tracker ({})",
             local_time.format("%Y-%m-%d %H:%M:%S")
         ));
-        for p in &self.providers {
+        for p in self.visible_providers() {
             let mut header = format!("\n[{}]", p.provider.display_name());
             if let Some(plan) = &p.plan {
                 header.push_str(&format!(" ({plan})"));
@@ -324,7 +365,14 @@ impl UsageReport {
 pub fn bar_parts(used_pct: f64, width: usize) -> (String, String) {
     let clamped = used_pct.clamp(0.0, 100.0);
     let filled = ((clamped / 100.0) * width as f64).round() as usize;
-    let filled = filled.min(width);
+    // Only an untouched quota looks empty, and only an exhausted one looks full.
+    let filled = if clamped <= 0.0 {
+        0
+    } else if clamped >= 100.0 {
+        width
+    } else {
+        filled.clamp(1.min(width), width.saturating_sub(1).max(1).min(width))
+    };
     let empty = width - filled;
     ("█".repeat(filled), "░".repeat(empty))
 }
@@ -407,11 +455,38 @@ mod tests {
         assert_eq!(render_bar(0.0, 10), "░░░░░░░░░░");
         assert_eq!(render_bar(50.0, 10), "█████░░░░░");
         assert_eq!(render_bar(100.0, 10), "██████████");
+        assert_eq!(render_bar(1.0, 10), "█░░░░░░░░░");
+        assert_eq!(render_bar(99.0, 10), "█████████░");
         assert_eq!(UsageSeverity::from_used_pct(15.0), UsageSeverity::Low);
         assert_eq!(UsageSeverity::from_used_pct(50.0), UsageSeverity::Medium);
         assert_eq!(UsageSeverity::from_used_pct(79.9), UsageSeverity::Medium);
         assert_eq!(UsageSeverity::from_used_pct(80.0), UsageSeverity::High);
         assert_eq!(UsageSeverity::from_used_pct(100.0), UsageSeverity::High);
+    }
+
+    #[test]
+    fn hides_only_signed_out_grok() {
+        let report = |grok| UsageReport {
+            generated_at: Utc::now(),
+            providers: vec![
+                ProviderSnapshot::not_configured(ProviderId::Codex, "codex", "signed out"),
+                grok,
+            ],
+        };
+
+        let signed_out = report(ProviderSnapshot::not_configured(
+            ProviderId::Grok,
+            "grok",
+            "Run `grok login`",
+        ));
+        assert_eq!(signed_out.menubar_title(false), "CX n/a");
+        assert!(!signed_out.plain_summary().contains("Grok"));
+        assert_eq!(signed_out.tooltip(Utc::now()), "Codex: n/a");
+        assert!(serde_json::to_string(&signed_out).unwrap().contains("\"not_configured\""));
+
+        // A signed-in Grok that fails is a real problem and must stay visible.
+        let failing = report(ProviderSnapshot::error(ProviderId::Grok, "grok", "boom"));
+        assert_eq!(failing.menubar_title(false), "CX n/a · GK err");
     }
 
     #[test]

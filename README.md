@@ -9,7 +9,7 @@ Single-binary Rust monitor for **Claude Code**, **Codex**, **Antigravity**, and 
 | **Antigravity** | `agy usage --json` | Official CLI JSON output; tracks both Gemini Models and 3P (Claude/GPT) 5h & weekly pools. |
 | **Codex** | `codex -s read-only -a never app-server` | Official JSON-RPC (`account/read` + `account/rateLimits/read`); reports exact used % and reset times without burning tokens. |
 | **Claude Code** | macOS Keychain OAuth (`/api/oauth/usage`) → `statusLine` cache → incremental JSONL index | Reads Claude Code's OAuth token strictly in-memory (never logged or written to disk) with a 3-minute cooldown & automatic 10-minute 429 backoff; falls back cleanly to `statusLine` cache and `~/.claude/projects` JSONL stats. |
-| **Grok** | `grok agent --no-leader stdio` (`_x.ai/billing`) | Official Grok Build ACP JSON-RPC extension method; reports plan tier, quota usage %, reset time, and prepaid credit balance (requires active `grok login`). |
+| **Grok** | `grok agent --no-leader stdio` (`_x.ai/billing`) | Official Grok Build ACP JSON-RPC extension method; reports plan tier, quota usage %, reset time, and prepaid credit balance (requires active `grok login`). Hidden from the menu bar, TUI, and CLI until Grok is installed and signed in; `--json` still reports it as `not_configured`. |
 
 ## Build & Install
 
@@ -40,7 +40,7 @@ Menu bar display formats (rendered directly on `NSStatusBarButton` via bold `NSA
 - **Compact** (default): `CL ▂20%  CX ▃32%  AG ▃26%  GK ▁9%`
 - **Detailed** (`--detailed` or toggle from menu): `CL ▂20%  CX ▃32%  AG ▃26%/█100%  GK ▁9%` (includes Antigravity 3P pool)
 
-Click the menu bar text to view full 5h/7d/30d bars, reset countdowns, manual **Refresh Now**, refresh interval selector, clipboard copy, and Claude hook installer.
+Click the menu bar text to view full 5h/7d/30d bars, reset countdowns, manual **Refresh Now** (⌘R), refresh interval selector, clipboard copy, and Claude hook installer.
 
 ### 3. Interactive Terminal UI (`ratatui`)
 

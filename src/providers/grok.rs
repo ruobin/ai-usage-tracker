@@ -14,7 +14,7 @@ const SOURCE: &str = "grok agent (_x.ai/billing)";
 
 pub fn collect() -> ProviderSnapshot {
     let Some(bin) = find_binary("grok", "GROK_CLI_PATH") else {
-        return ProviderSnapshot::unavailable(
+        return ProviderSnapshot::not_configured(
             ProviderId::Grok,
             SOURCE,
             "grok CLI not found (set GROK_CLI_PATH or install Grok Build)",
@@ -23,7 +23,7 @@ pub fn collect() -> ProviderSnapshot {
 
     match query_acp_billing(&bin, Duration::from_secs(15)) {
         Ok(snap) => snap,
-        Err(GrokRpcError::AuthRequired) => ProviderSnapshot::unavailable(
+        Err(GrokRpcError::AuthRequired) => ProviderSnapshot::not_configured(
             ProviderId::Grok,
             SOURCE,
             "Run `grok login` to authenticate Grok",
@@ -119,9 +119,7 @@ fn query_acp_billing(bin: &Path, timeout: Duration) -> std::result::Result<Provi
                         .and_then(Value::as_str)
                         .unwrap_or_default();
                     let data = err.get("data").and_then(Value::as_str).unwrap_or_default();
-                    if msg.to_ascii_lowercase().contains("auth")
-                        || data.to_ascii_lowercase().contains("auth")
-                    {
+                    if is_auth_required(msg) || is_auth_required(data) {
                         rpc_err = Some(GrokRpcError::AuthRequired);
                     } else {
                         rpc_err = Some(GrokRpcError::Other(format!("{msg} {data}").trim().to_string()));
@@ -165,6 +163,22 @@ fn query_acp_billing(bin: &Path, timeout: Duration) -> std::result::Result<Provi
     })?;
 
     parse_billing_result(&result_val, Utc::now()).map_err(|e| GrokRpcError::Other(e.to_string()))
+}
+
+/// Matches only explicit signed-out replies. This status hides Grok, so a looser match (any
+/// "auth" substring) would also hide failures such as a network error during token refresh.
+fn is_auth_required(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "authentication required",
+        "not authenticated",
+        "unauthenticated",
+        "unauthorized",
+        "not logged in",
+        "grok login",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 /// Flexible parser for Grok Build `_x.ai/billing` ACP responses.
@@ -461,6 +475,14 @@ fn format_plan_name(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_only_explicit_signed_out_replies() {
+        assert!(is_auth_required("Authentication required"));
+        assert!(is_auth_required("Authentication required to fetch billing data"));
+        assert!(!is_auth_required("connection to auth.x.ai timed out"));
+        assert!(!is_auth_required(""));
+    }
 
     #[test]
     fn parses_usage_and_prepaid_billing_payload() {
