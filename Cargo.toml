@@ -2,7 +2,7 @@
 name = "ai-usage-tracker"
 version = "0.1.0"
 edition = "2024"
-description = "Monitor remaining Codex, Claude Code, Antigravity, and Grok quotas from the macOS menu bar or terminal."
+description = "Monitor Codex, Claude Code, Antigravity, and Grok quota usage from the macOS menu bar or terminal."
 
 [[bin]]
 name = "ai-usage"

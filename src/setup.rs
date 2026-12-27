@@ -70,7 +70,7 @@ fn install_hook_at(settings_path: &Path, bin_path: &Path) -> Result<String> {
     write_settings(settings_path, &settings)?;
 
     Ok(format!(
-        "Installed Claude statusLine hook in {}\nCommand: {}\nNext Claude Code turn will populate exact 5h/7d remaining quotas.",
+        "Installed Claude statusLine hook in {}\nCommand: {}\nNext Claude Code turn will populate exact 5h/7d quota usage.",
         settings_path.display(),
         command
     ))
