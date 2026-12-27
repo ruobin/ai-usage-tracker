@@ -76,7 +76,7 @@ Live Claude Code quotas work out-of-the-box via macOS Keychain OAuth (`/api/oaut
 ./target/release/ai-usage install-claude-hook --uninstall
 ```
 
-Uninstalling removes the `statusLine` entry altogether; it does not put a chained command back. You can copy that command from after `--chain` in the `.bak` file.
+Uninstalling puts your previous `statusLine` command and its options back, or removes the entry if there wasn't one. For hooks installed by an earlier version, the command comes back but options such as `padding` may not. The `.bak` file holds your settings from just before the hook was last added; uninstalling, or installing over an existing hook, doesn't overwrite it.
 
 ### 5. Auto-Start Menu Bar at Login (macOS LaunchAgent)
 

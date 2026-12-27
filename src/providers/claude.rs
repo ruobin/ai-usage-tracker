@@ -667,7 +667,7 @@ pub fn is_claude_hook_installed() -> bool {
     };
     val.pointer("/statusLine/command")
         .and_then(Value::as_str)
-        .is_some_and(|cmd| cmd.contains("claude-hook"))
+        .is_some_and(|cmd| crate::setup::runs_hook(cmd))
 }
 
 /// Incremental cached scan of `~/.claude/projects/*/*.jsonl` modified within the last 7 days.
