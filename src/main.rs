@@ -48,7 +48,7 @@ enum Commands {
         /// Background refresh interval in seconds.
         #[arg(long, default_value_t = 180)]
         interval: u64,
-        /// Show detailed menu bar text including Antigravity 3P pool (e.g. 🟢AG 26%/🔴100%).
+        /// Show detailed menu bar text including secondary pools such as Antigravity's 3P models.
         #[arg(long)]
         detailed: bool,
     },

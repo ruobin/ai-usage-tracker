@@ -24,7 +24,7 @@ pub fn print_report(report: &UsageReport) {
         local_ts.format("%Y-%m-%d %H:%M:%S")
     );
     println!(
-        "{dim}Menu bar:{reset} {cyan}{}{reset}",
+        "{dim}Summary:{reset} {cyan}{}{reset}",
         report.menubar_title(false)
     );
 

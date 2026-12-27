@@ -196,6 +196,14 @@ impl ProviderSnapshot {
         !(self.provider == ProviderId::Grok && self.status == ProviderStatus::NotConfigured)
     }
 
+    /// Whether the provider reports a free plan. An unreported plan is not assumed to be free.
+    pub fn is_free_plan(&self) -> bool {
+        self.plan.as_deref().is_some_and(|plan| {
+            plan.split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word.eq_ignore_ascii_case("free"))
+        })
+    }
+
     /// Highest (most constrained) used percentage among primary-group buckets (falls back to all).
     pub fn headline_used_pct(&self) -> Option<f64> {
         let primary_max = self
@@ -257,8 +265,14 @@ pub struct UsageReport {
 }
 
 impl UsageReport {
+    /// Providers to show, in display order: free plans go last, otherwise the usual order.
     pub fn visible_providers(&self) -> impl Iterator<Item = &ProviderSnapshot> {
-        self.providers.iter().filter(|p| p.is_visible())
+        let (free, rest): (Vec<_>, Vec<_>) = self
+            .providers
+            .iter()
+            .filter(|p| p.is_visible())
+            .partition(|p| p.is_free_plan());
+        rest.into_iter().chain(free)
     }
 
     /// Short hover text: one line per provider, showing its most constrained window.
@@ -487,6 +501,56 @@ mod tests {
         // A signed-in Grok that fails is a real problem and must stay visible.
         let failing = report(ProviderSnapshot::error(ProviderId::Grok, "grok", "boom"));
         assert_eq!(failing.menubar_title(false), "CX n/a · GK err");
+    }
+
+    #[test]
+    fn recognizes_free_plan_names() {
+        let is_free = |plan: Option<&str>| {
+            ProviderSnapshot {
+                plan: plan.map(Into::into),
+                ..ProviderSnapshot::unavailable(ProviderId::Codex, "", "")
+            }
+            .is_free_plan()
+        };
+        for plan in ["ChatGPT Free", "Grok Free", "Free", "free_workspace"] {
+            assert!(is_free(Some(plan)), "{plan}");
+        }
+        for plan in ["Claude Max 5x", "ChatGPT Plus", "SuperGrok", "Freedom"] {
+            assert!(!is_free(Some(plan)), "{plan}");
+        }
+        assert!(!is_free(None));
+    }
+
+    #[test]
+    fn free_plans_go_last() {
+        let snap = |provider, plan: Option<&str>| ProviderSnapshot {
+            plan: plan.map(Into::into),
+            ..ProviderSnapshot::unavailable(provider, "", "")
+        };
+        let report = UsageReport {
+            generated_at: Utc::now(),
+            providers: vec![
+                snap(ProviderId::Claude, Some("Claude Max 5x")),
+                snap(ProviderId::Codex, Some("ChatGPT Free")),
+                snap(ProviderId::Antigravity, None),
+                snap(ProviderId::Grok, Some("Grok Free")),
+            ],
+        };
+        assert_eq!(
+            report.menubar_title(false),
+            "CL n/a · AG n/a · CX n/a · GK n/a"
+        );
+        // `--json` serializes `providers` directly, so its order must not change.
+        let stored: Vec<_> = report.providers.iter().map(|p| p.provider).collect();
+        assert_eq!(
+            stored,
+            [
+                ProviderId::Claude,
+                ProviderId::Codex,
+                ProviderId::Antigravity,
+                ProviderId::Grok
+            ]
+        );
     }
 
     #[test]

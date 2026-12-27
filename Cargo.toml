@@ -2,7 +2,7 @@
 name = "ai-usage-tracker"
 version = "0.1.0"
 edition = "2024"
-description = "Monitor remaining Codex, Claude Code, and Antigravity quotas from the macOS menu bar or terminal."
+description = "Monitor remaining Codex, Claude Code, Antigravity, and Grok quotas from the macOS menu bar or terminal."
 
 [[bin]]
 name = "ai-usage"
@@ -20,8 +20,9 @@ serde_json = "1.0"
 ureq = "3.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 muda = "0.16"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSAttributedString", "NSButton", "NSColor", "NSControl", "NSFont", "NSFontDescriptor", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView"] }
-objc2-foundation = { version = "0.3", features = ["NSAttributedString", "NSDictionary", "NSObject", "NSRange", "NSString"] }
+objc2-app-kit = { version = "0.3", features = ["NSAccessibilityProtocols", "NSAttributedString", "NSButton", "NSCell", "NSColor", "NSControl", "NSFont", "NSFontDescriptor", "NSGraphics", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSTextAttachment", "NSView"] }
+objc2-foundation = { version = "0.3", features = ["NSAttributedString", "NSData", "NSDictionary", "NSGeometry", "NSObject", "NSRange", "NSString"] }
 tao = "0.33"
