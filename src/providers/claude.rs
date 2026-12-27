@@ -18,7 +18,8 @@ const HOOK_SOURCE: &str = "claude statusLine cache";
 const FALLBACK_SOURCE: &str = "~/.claude JSONL logs";
 const OAUTH_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 /// Minimum seconds between automatic background OAuth API polls to avoid 429s.
-const OAUTH_COOLDOWN_SECS: i64 = 180;
+/// Set just under 60s so 1-minute menu intervals refresh cleanly while rapid CLI calls stay cached.
+const OAUTH_COOLDOWN_SECS: i64 = 55;
 /// Backoff duration after an HTTP 429 from Anthropic's OAuth usage endpoint.
 const OAUTH_429_BACKOFF_SECS: i64 = 600;
 
@@ -93,9 +94,14 @@ pub fn collect(force_live: bool) -> ProviderSnapshot {
         .ok()
         .flatten();
 
-    // 1. Live OAuth usage API (with cooldown + 429 backoff protection).
-    if let Some(snap) = try_oauth_snapshot(oauth_cache.as_ref(), local_stats.clone(), force_live, now)
-    {
+    // 1. Live OAuth usage API (with cooldown + 429 backoff protection, preferring fresher hook data).
+    if let Some(snap) = try_oauth_snapshot(
+        oauth_cache.as_ref(),
+        hook_cache.as_ref(),
+        local_stats.clone(),
+        force_live,
+        now,
+    ) {
         return snap;
     }
 
@@ -110,26 +116,40 @@ pub fn collect(force_live: bool) -> ProviderSnapshot {
 
 fn try_oauth_snapshot(
     existing_cache: Option<&ClaudeOAuthCache>,
+    hook_cache: Option<&ClaudeHookCache>,
     local_stats: Option<LocalTokenStats>,
     force_live: bool,
     now: DateTime<Utc>,
 ) -> Option<ProviderSnapshot> {
-    // Respect 429 backoff unless user explicitly clicked Refresh Now / --force.
+    // Respect 429 backoff and short cooldown unless user explicitly clicked Refresh Now / --force.
     if let Some(cached) = existing_cache {
         if !force_live {
             if let Some(until) = cached.backoff_until {
-                if now < until && !cached.buckets.is_empty() {
-                    let age = format_age(cached.fetched_at, now);
-                    let mut note = format!("cached {age} (OAuth rate-limit backoff)");
-                    if let Some(extra) = &cached.extra_note {
-                        note.push_str(&format!(" · {extra}"));
+                if now < until {
+                    if let Some(snap) =
+                        prefer_fresher_hook(cached, hook_cache, local_stats.clone(), now)
+                    {
+                        return Some(snap);
                     }
-                    return Some(stale_oauth_snapshot(cached, local_stats, now, note));
+                    if !cached.buckets.is_empty() {
+                        let age = format_age(cached.fetched_at, now);
+                        let mut note = format!("cached {age} (OAuth rate-limit backoff)");
+                        if let Some(extra) = &cached.extra_note {
+                            note.push_str(&format!(" · {extra}"));
+                        }
+                        return Some(stale_oauth_snapshot(cached, local_stats, now, note));
+                    }
                 }
             }
-            if (now - cached.fetched_at).num_seconds() < OAUTH_COOLDOWN_SECS
-                && !cached.buckets.is_empty()
-            {
+
+            let within_cooldown = (now - cached.fetched_at).num_seconds() < OAUTH_COOLDOWN_SECS;
+            let reset_just_elapsed = any_reset_elapsed(&cached.buckets, now);
+            if within_cooldown && !reset_just_elapsed && !cached.buckets.is_empty() {
+                if let Some(snap) =
+                    prefer_fresher_hook(cached, hook_cache, local_stats.clone(), now)
+                {
+                    return Some(snap);
+                }
                 let age = format_age(cached.fetched_at, now);
                 let mut note = format!("synced {age}");
                 if let Some(extra) = &cached.extra_note {
@@ -153,6 +173,11 @@ fn try_oauth_snapshot(
                 let mut updated = prev.clone();
                 updated.backoff_until = Some(now + ChronoDuration::seconds(OAUTH_429_BACKOFF_SECS));
                 let _ = cache::write_json_atomic(&cache::claude_oauth_cache_path(), &updated);
+                if let Some(snap) =
+                    prefer_fresher_hook(&updated, hook_cache, local_stats.clone(), now)
+                {
+                    return Some(snap);
+                }
                 if !updated.buckets.is_empty() {
                     let age = format_age(updated.fetched_at, now);
                     return Some(stale_oauth_snapshot(
@@ -171,11 +196,21 @@ fn try_oauth_snapshot(
                     backoff_until: Some(now + ChronoDuration::seconds(OAUTH_429_BACKOFF_SECS)),
                 };
                 let _ = cache::write_json_atomic(&cache::claude_oauth_cache_path(), &empty_backoff);
+                if let Some(snap) =
+                    prefer_fresher_hook(&empty_backoff, hook_cache, local_stats.clone(), now)
+                {
+                    return Some(snap);
+                }
             }
             None
         }
         Err(OAuthFetchError::Other(msg)) => {
             if let Some(prev) = existing_cache {
+                if let Some(snap) =
+                    prefer_fresher_hook(prev, hook_cache, local_stats.clone(), now)
+                {
+                    return Some(snap);
+                }
                 if !prev.buckets.is_empty() {
                     let age = format_age(prev.fetched_at, now);
                     return Some(stale_oauth_snapshot(
@@ -189,6 +224,78 @@ fn try_oauth_snapshot(
             None
         }
     }
+}
+
+/// If `claude-status.json` (written live by Claude Code's `statusLine` hook on every turn)
+/// was captured more recently than the cached OAuth snapshot and contains rate-limit windows,
+/// overlay those fresher 5h/7d values onto the OAuth snapshot (keeping plan & secondary pools).
+fn prefer_fresher_hook(
+    oauth_cache: &ClaudeOAuthCache,
+    hook_cache: Option<&ClaudeHookCache>,
+    local_stats: Option<LocalTokenStats>,
+    now: DateTime<Utc>,
+) -> Option<ProviderSnapshot> {
+    let hook = hook_cache?;
+    if hook.five_hour.is_none() && hook.seven_day.is_none() {
+        return None;
+    }
+    if !oauth_cache.buckets.is_empty() && hook.captured_at <= oauth_cache.fetched_at {
+        return None;
+    }
+
+    let mut buckets = oauth_cache.buckets.clone();
+    if let Some(w5) = &hook.five_hour {
+        upsert_bucket(
+            &mut buckets,
+            make_hook_bucket("claude-5h", "5h Limit", "5h", w5, now),
+            0,
+        );
+    }
+    if let Some(w7) = &hook.seven_day {
+        let insert_idx = usize::from(buckets.iter().any(|b| b.id == "claude-5h"));
+        upsert_bucket(
+            &mut buckets,
+            make_hook_bucket("claude-7d", "Weekly Limit", "7d", w7, now),
+            insert_idx,
+        );
+    }
+
+    let age = format_age(hook.captured_at, now);
+    let mut note_parts = vec![format!("captured {age}")];
+    if let Some(model) = &hook.model_name {
+        note_parts.push(model.clone());
+    }
+    if let Some(extra) = &oauth_cache.extra_note {
+        note_parts.push(extra.clone());
+    }
+
+    Some(ProviderSnapshot {
+        provider: ProviderId::Claude,
+        status: ProviderStatus::Ok,
+        source: HOOK_SOURCE.to_string(),
+        plan: oauth_cache.plan.clone(),
+        buckets,
+        local_stats,
+        observed_at: Some(hook.captured_at),
+        fetched_at: now,
+        note: Some(note_parts.join(" · ")),
+        error: None,
+    })
+}
+
+fn upsert_bucket(buckets: &mut Vec<QuotaBucket>, incoming: QuotaBucket, insert_at: usize) {
+    if let Some(existing) = buckets.iter_mut().find(|b| b.id == incoming.id) {
+        *existing = incoming;
+    } else {
+        let pos = insert_at.min(buckets.len());
+        buckets.insert(pos, incoming);
+    }
+}
+
+fn any_reset_elapsed(buckets: &[QuotaBucket], now: DateTime<Utc>) -> bool {
+    buckets
+        .iter()
+        .any(|b| b.resets_at.is_some_and(|reset| reset <= now))
 }
 
 fn oauth_cache_to_snapshot(
@@ -923,5 +1030,112 @@ mod tests {
         let snap = build_hook_or_fallback_snapshot(None, Some(stats), false, now);
         assert_eq!(snap.status, ProviderStatus::Fallback);
         assert_eq!(snap.menubar_segment(false), "CL ~1.4M");
+    }
+
+    #[test]
+    fn prefers_fresher_hook_over_cached_oauth_and_keeps_plan() {
+        let oauth_time = Utc.timestamp_opt(1_800_000_000, 0).unwrap();
+        let hook_time = oauth_time + ChronoDuration::seconds(30);
+        let now = hook_time + ChronoDuration::seconds(5);
+
+        let oauth = ClaudeOAuthCache {
+            fetched_at: oauth_time,
+            plan: Some("Claude Max 5x".to_string()),
+            buckets: vec![
+                QuotaBucket {
+                    id: "claude-5h".to_string(),
+                    group: None,
+                    label: "5h Limit".to_string(),
+                    window: "5h".to_string(),
+                    used_pct: 12.0,
+                    resets_at: Some(now + ChronoDuration::hours(3)),
+                    is_primary_group: true,
+                    detail: None,
+                },
+                QuotaBucket {
+                    id: "claude-7d".to_string(),
+                    group: None,
+                    label: "Weekly Limit".to_string(),
+                    window: "7d".to_string(),
+                    used_pct: 58.0,
+                    resets_at: Some(now + ChronoDuration::days(2)),
+                    is_primary_group: true,
+                    detail: None,
+                },
+                QuotaBucket {
+                    id: "claude-7d-opus".to_string(),
+                    group: None,
+                    label: "Opus Weekly".to_string(),
+                    window: "7d".to_string(),
+                    used_pct: 25.0,
+                    resets_at: Some(now + ChronoDuration::days(2)),
+                    is_primary_group: false,
+                    detail: None,
+                },
+            ],
+            extra_note: None,
+            backoff_until: Some(now + ChronoDuration::minutes(8)),
+        };
+
+        let hook = ClaudeHookCache {
+            captured_at: hook_time,
+            model_name: Some("Opus 5.6".to_string()),
+            context_used_pct: Some(30.0),
+            session_cost_usd: None,
+            five_hour: Some(ClaudeWindowRecord {
+                used_percentage: 27.0,
+                resets_at: Some((now + ChronoDuration::hours(3)).timestamp()),
+            }),
+            seven_day: Some(ClaudeWindowRecord {
+                used_percentage: 60.0,
+                resets_at: Some((now + ChronoDuration::days(2)).timestamp()),
+            }),
+        };
+
+        let snap = prefer_fresher_hook(&oauth, Some(&hook), None, now)
+            .expect("fresher hook should win");
+        assert_eq!(snap.status, ProviderStatus::Ok);
+        assert_eq!(snap.source, HOOK_SOURCE);
+        assert_eq!(snap.plan.as_deref(), Some("Claude Max 5x"));
+        assert_eq!(snap.buckets.len(), 3);
+        assert_eq!(snap.buckets[0].used_pct, 27.0);
+        assert_eq!(snap.buckets[1].used_pct, 60.0);
+        // Preserves secondary OAuth bucket
+        assert_eq!(snap.buckets[2].id, "claude-7d-opus");
+    }
+
+    #[test]
+    fn ignores_older_hook_and_detects_elapsed_reset() {
+        let now = Utc.timestamp_opt(1_800_000_100, 0).unwrap();
+        let oauth = ClaudeOAuthCache {
+            fetched_at: now - ChronoDuration::seconds(20),
+            plan: Some("Claude Max 5x".to_string()),
+            buckets: vec![QuotaBucket {
+                id: "claude-5h".to_string(),
+                group: None,
+                label: "5h Limit".to_string(),
+                window: "5h".to_string(),
+                used_pct: 40.0,
+                resets_at: Some(now - ChronoDuration::seconds(5)),
+                is_primary_group: true,
+                detail: None,
+            }],
+            extra_note: None,
+            backoff_until: None,
+        };
+        let older_hook = ClaudeHookCache {
+            captured_at: now - ChronoDuration::seconds(40),
+            model_name: None,
+            context_used_pct: None,
+            session_cost_usd: None,
+            five_hour: Some(ClaudeWindowRecord {
+                used_percentage: 35.0,
+                resets_at: None,
+            }),
+            seven_day: None,
+        };
+
+        assert!(prefer_fresher_hook(&oauth, Some(&older_hook), None, now).is_none());
+        assert!(any_reset_elapsed(&oauth.buckets, now));
     }
 }

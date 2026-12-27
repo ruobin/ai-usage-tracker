@@ -6,7 +6,7 @@ Single-binary Rust monitor for **Claude Code**, **Codex**, **Antigravity**, and 
 
 | Provider | Source | Notes |
 |---|---|---|
-| **Claude Code** | OAuth usage API (`/api/oauth/usage`; token from macOS Keychain or `~/.claude/.credentials.json`) → `statusLine` cache → incremental JSONL index | Reads Claude Code's OAuth token strictly in-memory (never logged or written to disk) with a 3-minute cooldown & automatic 10-minute 429 backoff; falls back cleanly to `statusLine` cache and `~/.claude/projects` JSONL stats. |
+| **Claude Code** | OAuth usage API (`/api/oauth/usage`; token from macOS Keychain or `~/.claude/.credentials.json`) + `statusLine` hook → incremental JSONL index | Reads Claude Code's OAuth token strictly in-memory (never logged or written to disk) with a 55-second cooldown (bypassed when a reset boundary passes) & automatic 10-minute 429 backoff; prefers fresher `statusLine` hook snapshots whenever Claude Code ran more recently, and falls back to `~/.claude/projects` JSONL stats. |
 | **Codex** | `codex -s read-only -a never app-server` | Official JSON-RPC (`account/read` + `account/rateLimits/read`); reports exact used % and reset times without burning tokens. |
 | **Antigravity** | `agy usage --json` | Official CLI JSON output; tracks both Gemini Models and 3P (Claude/GPT) 5h & weekly pools. |
 | **Grok** | `grok agent --no-leader stdio` (`_x.ai/billing`) | Official Grok Build ACP JSON-RPC extension method; reports plan tier, quota usage %, reset time, and prepaid credit balance (requires active `grok login`). Hidden from the menu bar, TUI, and CLI until Grok is installed and signed in; `--json` still reports it as `not_configured`. |
@@ -34,7 +34,7 @@ cargo install --path .
 ```bash
 ai-usage
 ai-usage --json
-ai-usage --force   # skip Claude's 3-minute cooldown and 429 backoff
+ai-usage --force   # skip Claude's 55-second OAuth cooldown and 429 backoff
 ```
 
 Example output:

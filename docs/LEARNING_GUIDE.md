@@ -54,7 +54,7 @@ Read the files in this order so each layer builds cleanly on the last:
 | 5 | `src/providers/antigravity.rs` | ~215 | **Simplest provider.** Runs `agy usage --json`, parses nested groups/buckets, converts `remaining_fraction` → `used_pct`. |
 | 6 | `src/providers/codex.rs` | ~410 | **Stdio JSON-RPC.** Two-step handshake (`initialize` → wait for `id:1` → `initialized` + `account/read` + `account/rateLimits/read`), matching responses by `id` regardless of arrival order. |
 | 7 | `src/providers/grok.rs` | ~525 | **ACP JSON-RPC + flexible parsing.** Queries `_x.ai/billing`, distinguishes signed-out (`ProviderStatus::NotConfigured`) from real errors, and handles multiple payload shapes. |
-| 8 | `src/providers/claude.rs` | ~925 | **Layered fallback chain.** Keychain OAuth (`/api/oauth/usage`) with 3-min cooldown & 10-min 429 backoff → `statusLine` hook cache → incremental `(mtime, size)` JSONL log scanner. |
+| 8 | `src/providers/claude.rs` | ~990 | **Layered fallback chain.** Keychain OAuth (`/api/oauth/usage`) with 55s cooldown (auto-bypassed when a reset boundary passes) & 10-min 429 backoff + live `statusLine` hook overlay whenever newer → incremental `(mtime, size)` JSONL log scanner. |
 | 9 | `src/cli_view.rs` | ~105 | **Simplest renderer.** One-shot terminal table using ANSI colors (`NO_COLOR` respected). |
 | 10 | `src/tui.rs` | ~345 | **Interactive terminal UI.** `ratatui` + `crossterm` event loop with non-blocking background fetch thread via `mpsc::channel`, content-sized cards, and keybindings (`r`, `d`, `q`). |
 | 11 | `src/menubar.rs` | ~820 | **Native macOS menu bar.** `tao` event loop (`ActivationPolicy::Accessory`), AppKit `NSStatusBar` + `NSMenu` via `objc2-app-kit`, SVG logo tinting, and `NSAttributedString` colored bars. |
