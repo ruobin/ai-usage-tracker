@@ -139,6 +139,8 @@ No OAuth tokens, API keys, or account credentials are ever logged, printed, pass
 
 ## Architecture
 
+New to the codebase? Read the **[Developer Study & Learning Guide](docs/LEARNING_GUIDE.md)** for a 15-minute guided tour, data-flow diagram, design explanations (no-`tokio` threading, pipe deadlocks, AppKit FFI, safe config patching), Rust concept map, and a checklist for adding new providers.
+
 - `src/main.rs` — Command-line parsing (`clap`).
 - `src/model.rs` — Unified `QuotaBucket`, `ProviderSnapshot`, `UsageReport`, free-plan ordering, progress bars, reset countdowns, and menu bar formatting.
 - `src/providers/mod.rs` & `src/cache.rs` — Parallel collection with timeouts, last-known-value carry-over, and atomic JSON cache.
