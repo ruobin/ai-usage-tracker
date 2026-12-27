@@ -123,20 +123,34 @@ fn draw_ui(f: &mut Frame, state: &TuiState) {
     draw_header(f, root[0], state);
 
     if let Some(report) = &state.report {
+        let inner_width = root[1].width.saturating_sub(2).max(1) as usize;
+        let cards: Vec<_> = report
+            .visible_providers()
+            .map(|snap| (snap, provider_lines(snap)))
+            .collect();
+        // Size each card to its (wrapped) content; leftover space stays at the bottom.
+        let constraints = cards
+            .iter()
+            .map(|(_, lines)| {
+                let rows: usize = lines
+                    .iter()
+                    .map(|l| l.width().div_ceil(inner_width).max(1))
+                    .sum();
+                Constraint::Length(rows as u16 + 2)
+            })
+            .chain([Constraint::Fill(1)])
+            .collect::<Vec<_>>();
         let chunks = Layout::default()
             .direction(Direction::Vertical)
-            .constraints(vec![
-                Constraint::Ratio(1, report.providers.len().max(1) as u32);
-                report.providers.len().max(1)
-            ])
+            .constraints(constraints)
             .split(root[1]);
 
-        for (idx, snap) in report.providers.iter().enumerate() {
-            draw_provider_card(f, chunks[idx], snap);
+        for ((snap, lines), area) in cards.into_iter().zip(chunks.iter()) {
+            draw_provider_card(f, *area, snap, lines);
         }
     } else {
         let loading =
-            Paragraph::new("Fetching live quota data from Claude, Codex, and Antigravity…")
+            Paragraph::new("Fetching live quota data…")
                 .block(Block::default().borders(Borders::ALL).title("Loading"));
         f.render_widget(loading, root[1]);
     }
@@ -203,31 +217,8 @@ fn draw_header(f: &mut Frame, area: Rect, state: &TuiState) {
     f.render_widget(Paragraph::new(line).block(block), area);
 }
 
-fn draw_provider_card(f: &mut Frame, area: Rect, snap: &ProviderSnapshot) {
+fn provider_lines(snap: &ProviderSnapshot) -> Vec<Line<'static>> {
     let now = Utc::now();
-    let badge = match snap.status {
-        ProviderStatus::Ok => "OK",
-        ProviderStatus::Fallback => "CACHED",
-        ProviderStatus::Unavailable => "N/A",
-        ProviderStatus::Error => "ERR",
-    };
-
-    // Border color reflects actual usage severity (green <50%, yellow 50-79%, red >=80% or error).
-    let border_color = match snap.status {
-        ProviderStatus::Error => Color::LightRed,
-        ProviderStatus::Unavailable => Color::DarkGray,
-        _ => snap
-            .headline_severity()
-            .map(severity_color)
-            .unwrap_or(Color::Yellow),
-    };
-
-    let mut title = format!(" {} ", snap.provider.display_name());
-    if let Some(plan) = &snap.plan {
-        title.push_str(&format!("({plan}) "));
-    }
-    title.push_str(&format!("[{badge}] — {} ", snap.source));
-
     let mut lines: Vec<Line> = Vec::new();
     if let Some(err) = &snap.error {
         lines.push(Line::from(Span::styled(
@@ -293,6 +284,33 @@ fn draw_provider_card(f: &mut Frame, area: Rect, snap: &ProviderSnapshot) {
             Style::default().fg(Color::DarkGray),
         )));
     }
+
+    lines
+}
+
+fn draw_provider_card(f: &mut Frame, area: Rect, snap: &ProviderSnapshot, lines: Vec<Line>) {
+    let badge = match snap.status {
+        ProviderStatus::Ok => "OK",
+        ProviderStatus::Fallback => "CACHED",
+        ProviderStatus::Unavailable | ProviderStatus::NotConfigured => "N/A",
+        ProviderStatus::Error => "ERR",
+    };
+
+    // Border color reflects actual usage severity (green <50%, yellow 50-79%, red >=80% or error).
+    let border_color = match snap.status {
+        ProviderStatus::Error => Color::LightRed,
+        ProviderStatus::Unavailable | ProviderStatus::NotConfigured => Color::DarkGray,
+        _ => snap
+            .headline_severity()
+            .map(severity_color)
+            .unwrap_or(Color::Yellow),
+    };
+
+    let mut title = format!(" {} ", snap.provider.display_name());
+    if let Some(plan) = &snap.plan {
+        title.push_str(&format!("({plan}) "));
+    }
+    title.push_str(&format!("[{badge}] — {} ", snap.source));
 
     let block = Block::default()
         .borders(Borders::ALL)

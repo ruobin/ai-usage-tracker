@@ -124,7 +124,7 @@ fn try_oauth_snapshot(
                     if let Some(extra) = &cached.extra_note {
                         note.push_str(&format!(" · {extra}"));
                     }
-                    return Some(oauth_cache_to_snapshot(cached, local_stats, now, Some(note)));
+                    return Some(stale_oauth_snapshot(cached, local_stats, now, note));
                 }
             }
             if (now - cached.fetched_at).num_seconds() < OAUTH_COOLDOWN_SECS
@@ -155,11 +155,11 @@ fn try_oauth_snapshot(
                 let _ = cache::write_json_atomic(&cache::claude_oauth_cache_path(), &updated);
                 if !updated.buckets.is_empty() {
                     let age = format_age(updated.fetched_at, now);
-                    return Some(oauth_cache_to_snapshot(
+                    return Some(stale_oauth_snapshot(
                         &updated,
                         local_stats,
                         now,
-                        Some(format!("cached {age} · OAuth 429 (backing off 10m)")),
+                        format!("cached {age} · OAuth 429 (backing off 10m)"),
                     ));
                 }
             } else {
@@ -178,11 +178,11 @@ fn try_oauth_snapshot(
             if let Some(prev) = existing_cache {
                 if !prev.buckets.is_empty() {
                     let age = format_age(prev.fetched_at, now);
-                    return Some(oauth_cache_to_snapshot(
+                    return Some(stale_oauth_snapshot(
                         prev,
                         local_stats,
                         now,
-                        Some(format!("cached {age} · OAuth fallback ({msg})")),
+                        format!("cached {age} · OAuth fallback ({msg})"),
                     ));
                 }
             }
@@ -208,6 +208,19 @@ fn oauth_cache_to_snapshot(
         fetched_at: now,
         note,
         error: None,
+    }
+}
+
+/// Cached quota shown because a live refresh was refused or failed.
+fn stale_oauth_snapshot(
+    cached: &ClaudeOAuthCache,
+    local_stats: Option<LocalTokenStats>,
+    now: DateTime<Utc>,
+    note: String,
+) -> ProviderSnapshot {
+    ProviderSnapshot {
+        status: ProviderStatus::Fallback,
+        ..oauth_cache_to_snapshot(cached, local_stats, now, Some(note))
     }
 }
 

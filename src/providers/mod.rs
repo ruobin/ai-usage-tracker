@@ -5,7 +5,7 @@ pub mod grok;
 
 use crate::cache;
 use crate::model::{format_age, ProviderSnapshot, ProviderStatus, UsageReport};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -55,28 +55,15 @@ pub fn collect_all(force_live: bool) -> UsageReport {
         }),
     ];
 
-    // Preserve last known good buckets on transient errors instead of blanking the menu bar.
     if let Some(prev_report) = previous {
         let now = Utc::now();
         for snap in &mut snapshots {
-            if snap.status == ProviderStatus::Error && snap.buckets.is_empty() {
-                if let Some(prev) = prev_report
-                    .providers
-                    .iter()
-                    .find(|p| p.provider == snap.provider && !p.buckets.is_empty())
-                {
-                    let err_msg = snap
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "refresh failed".to_string());
-                    let age = format_age(prev.observed_at.unwrap_or(prev.fetched_at), now);
-                    snap.status = ProviderStatus::Fallback;
-                    snap.plan = prev.plan.clone();
-                    snap.buckets = prev.buckets.clone();
-                    snap.observed_at = prev.observed_at.or(Some(prev.fetched_at));
-                    snap.note = Some(format!("cached {age} · last error: {err_msg}"));
-                    snap.error = None;
-                }
+            if let Some(prev) = prev_report
+                .providers
+                .iter()
+                .find(|p| p.provider == snap.provider)
+            {
+                carry_over_previous(snap, prev, now);
             }
         }
     }
@@ -88,6 +75,30 @@ pub fn collect_all(force_live: bool) -> UsageReport {
 
     let _ = cache::write_json_atomic(&cache::last_report_cache_path(), &report);
     report
+}
+
+/// On a transient error, keep the previous state instead of blanking the menu bar: the last known
+/// buckets, or "not configured" (so a signed-out provider doesn't pop up as an error when offline).
+fn carry_over_previous(snap: &mut ProviderSnapshot, prev: &ProviderSnapshot, now: DateTime<Utc>) {
+    if snap.status != ProviderStatus::Error || !snap.buckets.is_empty() {
+        return;
+    }
+    let err_msg = snap.error.as_deref().unwrap_or("refresh failed");
+
+    if !prev.buckets.is_empty() {
+        let observed_at = prev.observed_at.unwrap_or(prev.fetched_at);
+        let age = format_age(observed_at, now);
+        snap.note = Some(format!("cached {age} · last error: {err_msg}"));
+        snap.status = ProviderStatus::Fallback;
+        snap.plan = prev.plan.clone();
+        snap.buckets = prev.buckets.clone();
+        snap.observed_at = Some(observed_at);
+        snap.error = None;
+    } else if prev.status == ProviderStatus::NotConfigured {
+        // `error` keeps the latest failure for `--json`; `note` keeps the setup hint.
+        snap.status = ProviderStatus::NotConfigured;
+        snap.note = prev.note.clone();
+    }
 }
 
 /// Find a CLI binary in env override, PATH, or common macOS install directories.
@@ -204,5 +215,45 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> anyhow::Result<Exi
             anyhow::bail!("timed out after {}s", timeout.as_secs());
         }
         thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ProviderId;
+
+    #[test]
+    fn transient_error_keeps_signed_out_grok_hidden() {
+        let prev = ProviderSnapshot::not_configured(ProviderId::Grok, "grok", "Run `grok login`");
+        let mut snap = ProviderSnapshot::error(ProviderId::Grok, "grok", "timed out");
+        carry_over_previous(&mut snap, &prev, Utc::now());
+        assert!(!snap.is_visible());
+        assert_eq!(snap.error.as_deref(), Some("timed out"));
+    }
+
+    #[test]
+    fn signing_out_hides_grok_despite_cached_buckets() {
+        let mut prev = ProviderSnapshot::unavailable(ProviderId::Grok, "grok", "");
+        prev.status = ProviderStatus::Ok;
+        prev.buckets.push(crate::model::QuotaBucket {
+            id: "grok-7d".into(),
+            group: None,
+            label: "Weekly Limit".into(),
+            window: "7d".into(),
+            used_pct: 40.0,
+            resets_at: None,
+            is_primary_group: true,
+            detail: None,
+        });
+
+        let mut signed_out = ProviderSnapshot::not_configured(ProviderId::Grok, "grok", "");
+        carry_over_previous(&mut signed_out, &prev, Utc::now());
+        assert!(!signed_out.is_visible());
+
+        let mut failed = ProviderSnapshot::error(ProviderId::Grok, "grok", "timed out");
+        carry_over_previous(&mut failed, &prev, Utc::now());
+        assert_eq!(failed.status, ProviderStatus::Fallback);
+        assert_eq!(failed.headline_used_pct(), Some(40.0));
     }
 }

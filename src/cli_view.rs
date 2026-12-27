@@ -28,7 +28,7 @@ pub fn print_report(report: &UsageReport) {
         report.menubar_title(false)
     );
 
-    for snap in &report.providers {
+    for snap in report.visible_providers() {
         println!();
         let plan_str = snap
             .plan
@@ -38,7 +38,7 @@ pub fn print_report(report: &UsageReport) {
         let status_badge = match snap.status {
             ProviderStatus::Ok => format!("{green}OK{reset}"),
             ProviderStatus::Fallback => format!("{yellow}CACHED{reset}"),
-            ProviderStatus::Unavailable => format!("{dim}N/A{reset}"),
+            ProviderStatus::Unavailable | ProviderStatus::NotConfigured => format!("{dim}N/A{reset}"),
             ProviderStatus::Error => format!("{red}ERR{reset}"),
         };
         println!(
